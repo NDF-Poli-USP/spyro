@@ -1,8 +1,12 @@
 """Quadratic damping layer of the acoustic solver without PML.
 
 The layer occupies the outer ``pad_length`` of the mesh on the bottom and the
-sides; it is zero inside and absorbs what reaches the pad, so the late traces,
-which carry the waves coming back from the boundaries, lose energy.
+sides; it is zero inside and absorbs what reaches the pad. The test compares
+it with reflecting (rigid) sides and bottom, where the late traces carry
+everything that comes back. Against the first-order non-reflecting condition
+alone the comparison would not hold in this small box: at near-normal
+incidence that condition reflects almost nothing, while a layer thinner than
+a wavelength reflects a few percent from its own gradient.
 """
 
 import numpy as np
@@ -15,7 +19,7 @@ PAD = 0.25
 
 
 def build_wave(damping: bool) -> spyro.AcousticWave:
-    """Small constant-velocity problem with a first-order absorbing boundary.
+    """Small constant-velocity problem with rigid sides and bottom.
 
     Parameters
     ----------
@@ -41,6 +45,7 @@ def build_wave(damping: bool) -> spyro.AcousticWave:
                             (-0.2, 0.3), (-0.2, 0.7), 5)},
         "absorving_boundary_conditions": {
             "status": True, "abc_type": "nrbc", "free_surface": True,
+            "absorb_bottom": False, "absorb_right": False, "absorb_left": False,
             "damping_layer": ({"pad_length": PAD, "reflection": 1e-3}
                               if damping else None)},
         "time_axis": {"initial_time": 0.0, "final_time": 1.5, "dt": 0.002,
@@ -72,7 +77,7 @@ def test_damping_profile_is_zero_inside_and_grows_into_the_pad() -> None:
 
 def test_damping_layer_absorbs_late_arrivals() -> None:
     """Early traces are unchanged; late traces, made of waves returning from
-    the boundaries, lose energy."""
+    the rigid boundaries, lose most of their energy."""
     plain = build_wave(damping=False)
     plain.forward_solve()
     damped = build_wave(damping=True)
@@ -84,4 +89,4 @@ def test_damping_layer_absorbs_late_arrivals() -> None:
     early = slice(0, steps // 10)
     late = slice(steps // 2, steps)
     assert np.abs(a[early] - b[early]).max() < 1e-3 * np.abs(a).max()
-    assert np.sum(b[late] ** 2) < 0.8 * np.sum(a[late] ** 2)
+    assert np.sum(b[late] ** 2) < 0.3 * np.sum(a[late] ** 2)
