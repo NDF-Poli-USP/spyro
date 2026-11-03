@@ -1,0 +1,189 @@
+{
+ "strategy": "cpw",
+ "parameters": {
+  "tolerance": 0.05,
+  "theta": 0.8,
+  "initial_cpw": "auto",
+  "cpw_start": 2.0,
+  "cpw_factor": 1.5,
+  "cpw_max": 6.0,
+  "eta_reliable": 0.3,
+  "p0": 1.8,
+  "max_iterations": 6,
+  "growth_safety": 1.0,
+  "growth_min": 1.15,
+  "growth_max": 4.0,
+  "order": 2.7,
+  "smoothing": null,
+  "grid_spacing": 0.005,
+  "cmax_ratio": 1.25,
+  "dof_tolerance": 0.02,
+  "seed": 0
+ },
+ "frequency_hz": 7.0,
+ "degree": 4,
+ "smoothing_km": 0.06,
+ "conforming_depths": [
+  -0.45125
+ ],
+ "initial_phase": [
+  {
+   "cpw": 2.0,
+   "mesh": "cpw_C2_s0.msh",
+   "dofs": 7388,
+   "eta_per_shot": {
+    "0": 0.4040406379002025,
+    "1": 0.49316454479747357,
+    "2": 0.522566091846642
+   },
+   "eta_worst": 0.522566091846642,
+   "work_forwards": 300363573,
+   "work_adjoint": 0,
+   "wall_forwards_s": 144.55602441716474,
+   "wall_adjoint_s": 0.0,
+   "decision": "pilot not reliable: raise C"
+  },
+  {
+   "cpw": 3.0,
+   "mesh": "cpw_C3_s0.msh",
+   "dofs": 15658,
+   "eta_per_shot": {
+    "0": 0.05965927192684434,
+    "1": 0.08334957486551195,
+    "2": 0.06187338038144449
+   },
+   "eta_worst": 0.08334957486551195,
+   "work_forwards": 1001653263,
+   "work_adjoint": 0,
+   "wall_forwards_s": 387.9657048321096,
+   "wall_adjoint_s": 0.0,
+   "decision": "pilot reliable: start refining"
+  }
+ ],
+ "iterations": [
+  {
+   "k": 0,
+   "mesh": "cpw_C3_s0.msh",
+   "dofs": 15658,
+   "cpw_equivalent": 3.0,
+   "eta_per_shot": {
+    "0": 0.05965927192684434,
+    "1": 0.08334957486551195,
+    "2": 0.06187338038144449
+   },
+   "eta_worst": 0.08334957486551195,
+   "steps": 4287,
+   "dt": 0.00046661547191625063,
+   "rate_used": 1.8,
+   "pilot_reused": true,
+   "adjoint_shots": [],
+   "repeated_shots": [],
+   "identity_ratios": {},
+   "work_forwards": 1001653263,
+   "work_adjoint": 0,
+   "wall_forwards_s": 387.9657048321096,
+   "wall_adjoint_s": 0.0,
+   "decision": "refine",
+   "next": {
+    "growth": 2.2608431938075073,
+    "target_dofs": 35400,
+    "obtained_dofs": 35136,
+    "mesh": "cpw_C4p511_s0.msh"
+   }
+  },
+  {
+   "k": 1,
+   "mesh": "cpw_C4p511_s0.msh",
+   "dofs": 35136,
+   "cpw_equivalent": 4.493960693875657,
+   "eta_per_shot": {
+    "0": 0.03947808098395032,
+    "1": 0.05137099165620483,
+    "2": 0.037287196323642
+   },
+   "eta_worst": 0.05137099165620483,
+   "steps": 6923,
+   "dt": 0.000288913105812511,
+   "rate_used": 1.1975831407404414,
+   "pilot_reused": false,
+   "adjoint_shots": [],
+   "repeated_shots": [],
+   "identity_ratios": {},
+   "work_forwards": 3636257289,
+   "work_adjoint": 0,
+   "wall_forwards_s": 991.2548433738993,
+   "wall_adjoint_s": 0.0,
+   "decision": "refine",
+   "next": {
+    "growth": 1.5186653014252656,
+    "target_dofs": 53359,
+    "obtained_dofs": 53398,
+    "mesh": "cpw_C5p559_s0.msh"
+   }
+  },
+  {
+   "k": 2,
+   "mesh": "cpw_C5p559_s0.msh",
+   "dofs": 53398,
+   "cpw_equivalent": 5.5400745118760675,
+   "eta_per_shot": {
+    "0": 0.03167562797826156,
+    "1": 0.042307718929872944,
+    "2": 0.0303260641181365
+   },
+   "eta_worst": 0.042307718929872944,
+   "steps": 7789,
+   "dt": 0.0002568007351675353,
+   "rate_used": 0.9275138851453667,
+   "pilot_reused": false,
+   "adjoint_shots": [],
+   "repeated_shots": [],
+   "identity_ratios": {},
+   "work_forwards": 6221580585,
+   "work_adjoint": 0,
+   "wall_forwards_s": 1896.5527180419303,
+   "wall_adjoint_s": 0.0,
+   "decision": "refine",
+   "next": {
+    "growth": 1.15,
+    "target_dofs": 61407,
+    "obtained_dofs": 60475,
+    "mesh": "cpw_C5p961_s0.msh"
+   }
+  },
+  {
+   "k": 3,
+   "mesh": "cpw_C5p961_s0.msh",
+   "dofs": 60475,
+   "cpw_equivalent": 5.895777004444899,
+   "eta_per_shot": {
+    "0": 0.02835841491606547,
+    "1": 0.03823551241921145,
+    "2": 0.028018673339932514
+   },
+   "eta_worst": 0.03823551241921145,
+   "steps": 9030,
+   "dt": 0.00022150444763085938,
+   "rate_used": 1.6263450564451611,
+   "pilot_reused": false,
+   "adjoint_shots": [],
+   "repeated_shots": [],
+   "identity_ratios": {},
+   "work_forwards": 8170018920,
+   "work_adjoint": 0,
+   "wall_forwards_s": 3051.4560059581418,
+   "wall_adjoint_s": 0.0,
+   "decision": "accept"
+  }
+ ],
+ "initial_cpw_effective": 3.0,
+ "accepted": true,
+ "accepted_mesh": "results/s250_tol0p05/meshes/cpw_C5p961_s0.msh",
+ "search_cost": {
+  "work": 19329873630,
+  "wall_s": 6471.785296623246,
+  "iterations": 4,
+  "initial_phase_pilots": 1
+ },
+ "elapsed_s": 6504.686453374918
+}

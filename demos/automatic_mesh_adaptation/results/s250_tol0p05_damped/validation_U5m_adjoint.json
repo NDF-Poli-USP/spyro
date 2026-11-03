@@ -1,0 +1,71 @@
+{
+ "reference": "../../../experiments/kmv4_cpw_calibration/runs_s250/U5m_s0/traces.npz",
+ "sample_dt": 0.001,
+ "dt_fraction": 0.5,
+ "damping_reflection": 0.001,
+ "free_surface": true,
+ "meshes": {
+  "results/s250_tol0p05_damped/meshes/adjoint_it1_s0.msh": {
+   "critical_dt": {
+    "mesh": 0.0013679152069585665,
+    "refined": 0.0006586299553619993
+   },
+   "cases": {
+    "production": {
+     "dofs": 22890,
+     "dt": 0.0005,
+     "steps_per_sample": 2,
+     "error_per_shot": [
+      0.03686365477154867,
+      0.04150043231226153,
+      0.03241538311602565
+     ],
+     "error_worst": 0.04150043231226153,
+     "error_total": 0.03728646416062413,
+     "amplitude_ratio_per_shot": [
+      0.9931310228983057,
+      0.9994865828034988,
+      0.9948296950152028
+     ],
+     "correlation_per_shot": [
+      0.9993395905643626,
+      0.9991385465725529,
+      0.9994853264764542
+     ],
+     "wall_seconds_per_shot": [
+      38.20393812505063,
+      33.694379874970764,
+      33.635937500046566
+     ]
+    },
+    "pilot_dt": {
+     "dofs": 22890,
+     "dt": 0.00025,
+     "steps_per_sample": 4,
+     "error_per_shot": [
+      0.036054036815998516,
+      0.0408509539457416,
+      0.031689898529886934
+     ],
+     "error_worst": 0.0408509539457416,
+     "error_total": 0.03656027585241171,
+     "amplitude_ratio_per_shot": [
+      0.9920781526029865,
+      0.9979907628400184,
+      0.9940845481207046
+     ],
+     "correlation_per_shot": [
+      0.9993764917102034,
+      0.9991659424784782,
+      0.9995124875948782
+     ],
+     "wall_seconds_per_shot": [
+      74.37996900000144,
+      70.18382791697513,
+      65.0367002079729
+     ]
+    }
+   }
+  }
+ }
+}
