@@ -77,8 +77,11 @@ def add_problem_arguments(parser: argparse.ArgumentParser) -> None:
     """
     parser.add_argument("--model", required=True, help="velocity window (.npz)")
     parser.add_argument("--wave", choices=["acoustic", "elastic"], default="acoustic")
-    parser.add_argument("--abc", choices=["Stacey", "CE_A1"], default="Stacey",
-                        help="local absorbing condition of the elastic wave")
+    parser.add_argument("--abc", choices=["Stacey", "CE_A1", "none"], default="Stacey",
+                        help="local absorbing condition of the elastic wave on the "
+                             "bottom and sides; 'none' leaves them traction free, "
+                             "so the damping layer alone absorbs (needs "
+                             "--damping-reflection)")
     parser.add_argument("--frequency", type=float, default=7.0, help="Hz")
     parser.add_argument("--final-time", type=float, default=2.0, help="s")
     parser.add_argument("--degree", type=int, default=4, help="KMV degree")
@@ -301,15 +304,21 @@ def build_problem(args: argparse.Namespace) -> MarmousiProblem:
         return MarmousiProblem(pilot, velocity, domain, window, conforming_depths)
 
     # Elastic: vertical point forces, traction-free top (natural), local
-    # absorbing condition on the bottom and sides. The material placeholders
-    # are replaced by the pilot with the fields sampled on each mesh.
+    # absorbing condition on the bottom and sides (or, with ``--abc none``,
+    # traction-free sides and bottom inside the damping layer). The material
+    # placeholders are replaced by the pilot with the fields sampled on each
+    # mesh.
     dictionary["acquisition"]["amplitude"] = np.array([1.0, 0.0])
     dictionary["synthetic_data"] = {"type": "object", "density": 1.0,
                                     "p_wave_velocity": 2.0, "s_wave_velocity": 1.0,
                                     "real_velocity_file": None}
+    local = args.abc != "none"
+    if not local and damping is None:
+        raise ValueError("--abc none needs --damping-reflection")
     dictionary["absorving_boundary_conditions"] = {
         "status": True, "abc_type": "nrbc", "absorb_top": False,
-        "nrbc": {"type": args.abc, "dt_scheme": "backward"},
+        "absorb_bottom": local, "absorb_left": local, "absorb_right": local,
+        "nrbc": {"type": args.abc if local else "Stacey", "dt_scheme": "backward"},
         "damping_layer": damping}
     vs = velocity_from_npz(args.model, offset, "vs")
     material = {"density": velocity_from_npz(args.model, offset, "rho"),
