@@ -84,6 +84,21 @@ class VelocityGrid:
         return ((1 - tz) * (1 - tx) * v[i, j] + tz * (1 - tx) * v[i + 1, j]
                 + (1 - tz) * tx * v[i, j + 1] + tz * tx * v[i + 1, j + 1])
 
+    def scaled(self, factor: float) -> VelocityGrid:
+        """The same grid with every value multiplied by ``factor``.
+
+        Parameters
+        ----------
+        factor : float
+            Multiplier, e.g. :math:`1/(C f)` for the uniform-CPW edge length.
+
+        Returns
+        -------
+        VelocityGrid
+            New grid with the same geometry.
+        """
+        return VelocityGrid(self.values * factor, self.z0, self.x0, self.dz, self.dx)
+
 
 def gradient_density(velocity: np.ndarray, spacing: float, smoothing: float,
                      interior: np.ndarray) -> np.ndarray:

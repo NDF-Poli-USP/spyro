@@ -129,6 +129,52 @@ def windowed_comparison(traces: np.ndarray, reference: np.ndarray,
             "difference2": difference2, "reference2": reference2}
 
 
+def sampled_traces(problem: MarmousiProblem, mesh: fire.MeshGeometry, dt: float,
+                   steps_per_sample: int, n_samples: int | None = None
+                   ) -> tuple[np.ndarray, list[float]]:
+    """Propagate every shot on a mesh and sample its traces.
+
+    Parameters
+    ----------
+    problem : MarmousiProblem
+        Pilot with the acquisition.
+    mesh : firedrake.MeshGeometry
+        Mesh loaded by the pilot.
+    dt : float
+        Time step (s).
+    steps_per_sample : int
+        Steps between two samples.
+    n_samples : int or None, optional
+        Number of samples (sample 0 at t = 0); ``None`` takes all the samples
+        the record holds.
+
+    Returns
+    -------
+    tuple of (numpy.ndarray, list of float)
+        Traces ``(shots, samples, receivers)``, with a trailing component
+        axis for the elastic wave, and the wall time of each shot (s).
+    """
+    traces = None
+    seconds = []
+    for shot in range(problem.pilot.number_of_shots):
+        start = time.perf_counter()
+        record = problem.pilot.shot_record(shot, mesh, dt)
+        seconds.append(time.perf_counter() - start)
+        if traces is None:
+            if n_samples is None:
+                n_samples = record.shape[0] // steps_per_sample + 1
+            traces = np.zeros((problem.pilot.number_of_shots, n_samples)
+                              + record.shape[1:])
+        # Record row n holds t = (n + 1) dt; sample m is t = m sample_dt.
+        rows = np.arange(1, n_samples) * steps_per_sample - 1
+        if rows[-1] >= record.shape[0]:
+            raise RuntimeError(
+                f"the record has {record.shape[0]} steps; sample {n_samples - 1} "
+                f"needs {rows[-1] + 1}")
+        traces[shot, 1:] = record[rows]
+    return traces, seconds
+
+
 def run_case(problem: MarmousiProblem, mesh: fire.MeshGeometry, dt: float,
              steps_per_sample: int, reference: np.ndarray, sample_dt: float
              ) -> tuple[dict, np.ndarray]:
@@ -158,20 +204,9 @@ def run_case(problem: MarmousiProblem, mesh: fire.MeshGeometry, dt: float,
     """
     n_shots, n_samples = reference.shape[:2]
     times = np.arange(n_samples) * sample_dt
-    traces = np.zeros_like(reference)
+    traces, seconds = sampled_traces(problem, mesh, dt, steps_per_sample, n_samples)
     per_shot = []
-    seconds = []
     for shot in range(n_shots):
-        start = time.perf_counter()
-        record = problem.pilot.shot_record(shot, mesh, dt)
-        seconds.append(time.perf_counter() - start)
-        # Record row n holds t = (n + 1) dt; sample m is t = m sample_dt.
-        rows = np.arange(1, n_samples) * steps_per_sample - 1
-        if rows[-1] >= record.shape[0]:
-            raise RuntimeError(
-                f"the record has {record.shape[0]} steps; sample {n_samples - 1} "
-                f"needs {rows[-1] + 1}")
-        traces[shot, 1:] = record[rows]
         mask = np.asarray(problem.window(times, shot), dtype=bool)
         per_shot.append(windowed_comparison(traces[shot], reference[shot], mask))
     total = np.sqrt(sum(s["difference2"] for s in per_shot)

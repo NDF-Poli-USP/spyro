@@ -148,9 +148,7 @@ def cpw_size(cpw: float, frequency: float = 5.0) -> VelocityGrid:
     VelocityGrid
         Target edge length :math:`v_p / (C f)` on a grid.
     """
-    grid = velocity_grid()
-    return VelocityGrid(grid.values / (cpw * frequency), grid.z0, grid.x0,
-                        grid.dz, grid.dx)
+    return velocity_grid().scaled(1.0 / (cpw * frequency))
 
 
 @pytest.fixture(scope="module")
@@ -170,6 +168,17 @@ def cpw_mesh(tmp_path_factory: pytest.TempPathFactory) -> str:
     path = tmp_path_factory.mktemp("meshes") / "cpw3.msh"
     generate_mesh(path, DOMAIN, cpw_size(3.0), conforming_depths=[INTERFACE])
     return str(path)
+
+
+def test_velocity_grid_scaled() -> None:
+    """Scaling keeps the geometry and multiplies the interpolated values."""
+    grid = velocity_grid()
+    scaled = grid.scaled(0.25)
+    z = np.array([-1.3, -0.4, 0.0])
+    x = np.array([0.1, 0.7, 1.9])
+    assert (scaled.z0, scaled.x0, scaled.dz, scaled.dx) == (grid.z0, grid.x0,
+                                                            grid.dz, grid.dx)
+    np.testing.assert_allclose(scaled(z, x), 0.25 * grid(z, x))
 
 
 def test_mesh_markers_interface_and_dofs(cpw_mesh: str) -> None:

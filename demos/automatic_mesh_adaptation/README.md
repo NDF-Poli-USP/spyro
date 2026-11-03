@@ -57,6 +57,27 @@ With the slow shear velocity under the sea floor (about 0.3 km/s) an
 elastic mesh has about ten times the degrees of freedom of the acoustic one
 at the same cells per wavelength, and a time step about four times smaller.
 
+### Real error against a reference
+
+The loop accepts a mesh on the two-level estimate. `validate_against_reference.py`
+measures the real trace error of the accepted meshes against an independent
+reference. Without a reference from another code (the acoustic case has the
+calibration study's U5m), `make_reference.py` builds one with spyro on a fine
+uniform-CPW mesh. Two references bound the error of the finer one:
+
+```bash
+for C in 4 6; do
+  mpiexec -n 4 python make_reference.py --wave elastic \
+      --model marmousi_window_elastic_s250.npz --frequency 3.5 \
+      --damping-reflection 1e-3 --cpw $C --output references/elastic_C$C.npz
+done
+mpiexec -n 4 python validate_against_reference.py --wave elastic \
+    --model marmousi_window_elastic_s250.npz --frequency 3.5 \
+    --damping-reflection 1e-3 --reference references/elastic_C6.npz \
+    --cases production --meshes references/elastic_C4.msh results/*/meshes/*.msh \
+    --report results/validation_elastic.json
+```
+
 ## Notes
 
 - Positions are local: `x` starts at the left end of the absorbing pad,
