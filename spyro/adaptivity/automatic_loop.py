@@ -9,7 +9,9 @@ in how the next mesh is chosen:
     \\sqrt{N_{k+1}/N_k}`;
 ``gradient``
     redistributes the budget by the smoothed squared velocity gradient,
-    zero in the absorbing pad;
+    zero in the absorbing pad (with several velocities, as for the elastic
+    wave, the sum of the squared relative gradients
+    :math:`|\\nabla v|/v` of each);
 ``adjoint``
     redistributes the budget by the adjoint indicator of the pilot
     (:mod:`spyro.adaptivity.pilot`), each shot normalised and weighted by its
@@ -149,7 +151,9 @@ class AutomaticMeshAdaptation:
     pilot : TwoLevelPilot
         Pilot used to estimate the error (and, for ``adjoint``, the indicator).
     velocity : VelocityGrid
-        Velocity model used to design the meshes.
+        Velocity that sets the wavelength of the meshes (CPW and the floor of
+        the adaptive sizes): :math:`v_p` for the acoustic wave, :math:`v_s`
+        for the elastic one.
     domain : RectangularDomain
         Padded domain.
     frequency : float
@@ -165,6 +169,13 @@ class AutomaticMeshAdaptation:
     comm : mpi4py.MPI.Comm, optional
         Communicator of the pilots; meshes are built and the report written on
         its rank 0. Default ``firedrake.COMM_WORLD``.
+    components : int, optional
+        Components of the field (1 acoustic, the dimension for elastic),
+        multiplying the degrees of freedom of the scalar space. Default ``1``.
+    gradient_velocities : sequence of VelocityGrid, optional
+        Velocities of the ``gradient`` strategy when there are several (the
+        elastic :math:`v_p` and :math:`v_s`). Empty (the default) uses
+        ``velocity`` alone, with the absolute gradient.
     """
 
     def __init__(self, strategy: AdaptationStrategy | str, pilot: TwoLevelPilot,
@@ -172,7 +183,8 @@ class AutomaticMeshAdaptation:
                  frequency: float, degree: int, output_dir: str | Path,
                  parameters: LoopParameters,
                  conforming_depths: Sequence[float] = (),
-                 comm: MPI.Comm | None = None) -> None:
+                 comm: MPI.Comm | None = None, components: int = 1,
+                 gradient_velocities: Sequence[VelocityGrid] = ()) -> None:
         self.strategy = AdaptationStrategy(strategy)
         self.pilot = pilot
         self.velocity = velocity
@@ -188,6 +200,8 @@ class AutomaticMeshAdaptation:
         self.z, self.x = domain.grid(parameters.grid_spacing)
         Z, X = np.meshgrid(self.z, self.x, indexing="ij")
         self.grid_velocity = velocity(Z, X)
+        self.components = int(components)
+        self.grid_gradient_velocities = [v(Z, X) for v in gradient_velocities]
         self.interior = domain.in_interior(Z, X)
         self.report = {
             "strategy": self.strategy.value,
@@ -228,10 +242,10 @@ class AutomaticMeshAdaptation:
         Returns
         -------
         int
-            Dimension of the scalar KMV space.
+            Dimension of the KMV space of the field (scalar or vector).
         """
         _, triangles = read_triangulation(path)
-        return count_kmv_dofs(triangles, self.degree)
+        return self.components * count_kmv_dofs(triangles, self.degree)
 
     def cpw_mesh(self, cpw: float) -> tuple[Path, int]:
         """Build (or reuse) a uniform-CPW mesh.
@@ -239,7 +253,8 @@ class AutomaticMeshAdaptation:
         Parameters
         ----------
         cpw : float
-            Cells per wavelength, :math:`h = v_p/(C f)`.
+            Cells per wavelength, :math:`h = v/(C f)` with :math:`v` the
+            sizing velocity.
 
         Returns
         -------
@@ -306,7 +321,7 @@ class AutomaticMeshAdaptation:
             field.set_floor(self.grid_velocity, self.frequency, equivalent_cpw,
                             p.cmax_ratio)
             # DOFs per unit of sum(h^-2) area, measured on the current mesh.
-            calibration = (count_kmv_dofs(triangles, self.degree)
+            calibration = (self.components * count_kmv_dofs(triangles, self.degree)
                            / float((current_size ** -2).sum() * p.grid_spacing**2))
             scale = field.scale_for(target / calibration)
             dofs = 0
@@ -471,6 +486,11 @@ class AutomaticMeshAdaptation:
                         np.array([result.trace_errors[s] ** 2
                                   for s in sorted(result.trace_errors)]),
                         self.z, self.x, self.smoothing))
+                elif self.grid_gradient_velocities:
+                    # Relative gradients, so that each velocity weighs alike.
+                    density = sum(gradient_density(np.log(v), p.grid_spacing,
+                                                   self.smoothing, self.interior)
+                                  for v in self.grid_gradient_velocities)
                 else:
                     density = gradient_density(self.grid_velocity, p.grid_spacing,
                                                self.smoothing, self.interior)

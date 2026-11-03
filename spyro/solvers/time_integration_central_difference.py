@@ -237,7 +237,8 @@ def _propagate_forward_central_difference(wave, source_ids):
     if functional_mode is FunctionalEvaluationMode.AFTER_SOLVE:
         wave.misfit = real_shot_record - usol_recv
         if wave.misfit_window is not None:
-            wave.misfit = wave.misfit * np.asarray(wave.misfit_window)
+            wave.misfit = wave.misfit * _per_component(
+                wave.misfit_window, wave.misfit)
         J = utils.compute_functional(wave, wave.misfit)
 
     if compute_functional:
@@ -269,9 +270,29 @@ def _windowed(wave, misfit_step, step):
     """
     weights = np.asarray(wave.misfit_window)[step]
     if not wave.use_vertex_only_mesh:
-        return weights * misfit_step
+        return _per_component(weights, misfit_step) * misfit_step
     mesh = ufl.domain.extract_unique_domain(misfit_step)
     window = fire.Function(fire.FunctionSpace(mesh, "DG", 0))
     # This rank holds only the receivers it owns (issue #315).
     window.dat.data_wo[:] = weights[wave.receivers.vom_input_indices]
     return window * misfit_step
+
+
+def _per_component(weights, record: np.ndarray) -> np.ndarray:
+    """Broadcast receiver weights over the components of a vector record.
+
+    Parameters
+    ----------
+    weights : array_like
+        Weights shaped like a scalar record, ``(..., n_receivers)``.
+    record : numpy.ndarray
+        Record of the same leading shape, with a trailing component axis for
+        a vector (elastic) wave.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``weights`` with a trailing axis per extra dimension of ``record``.
+    """
+    weights = np.asarray(weights, dtype=float)
+    return weights.reshape(weights.shape + (1,) * (np.ndim(record) - weights.ndim))

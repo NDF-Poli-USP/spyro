@@ -151,7 +151,7 @@ def backward_wave_propagator(
             wave.next_vstate,
             wave.get_adjoint_source(),
             wave.solver_parameters,
-            bcs=getattr(wave, "bcs", None),
+            bcs=wave.bcs,
         )
     else:
         adjoint_solver = wave.solver

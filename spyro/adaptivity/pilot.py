@@ -55,7 +55,7 @@ from __future__ import annotations
 import copy
 import gc
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -63,12 +63,16 @@ import firedrake as fire
 import ufl
 from firedrake.progress_bar import ProgressBar
 
+from ..domains.space import create_function_space
 from ..solvers.acoustic_wave import AcousticWave
+from ..solvers.elastic_wave.isotropic_wave import IsotropicWave
 from ..solvers.backward_time_integration import backward_wave_propagator
 from ..utils.typing import AdjointType
 
 #: ``window(times, shot)`` returns a boolean array ``(n_times, n_receivers)``.
 Window = Callable[[np.ndarray, int], np.ndarray]
+#: ``field(z, x)`` returns a material property at the points.
+Field = Callable[[np.ndarray, np.ndarray], np.ndarray]
 
 
 @dataclass
@@ -139,19 +143,20 @@ class PilotResult:
 def nodal_velocity(function_space: fire.FunctionSpace,
                    velocity: Callable[[np.ndarray, np.ndarray], np.ndarray]
                    ) -> fire.Function:
-    """Sample a velocity callable at the nodes of a function space.
+    """Sample a material callable at the nodes of a function space.
 
     Parameters
     ----------
     function_space : firedrake.FunctionSpace
         Scalar Lagrange-type space (e.g. KMV).
     velocity : callable
-        ``velocity(z, x)`` returning the velocity at the points.
+        ``velocity(z, x)`` returning the property (a velocity, a density) at
+        the points.
 
     Returns
     -------
     firedrake.Function
-        Velocity in ``function_space``.
+        The property in ``function_space``.
     """
     mesh = function_space.mesh()
     coordinates = fire.Function(
@@ -163,7 +168,8 @@ def nodal_velocity(function_space: fire.FunctionSpace,
     return c
 
 
-def _critical_time_step(wave: AcousticWave, iterations: int = 80) -> float:
+def _critical_time_step(wave: AcousticWave | IsotropicWave,
+                        iterations: int = 80) -> float:
     """Stability limit of the explicit scheme, by power iteration.
 
     Estimates :math:`2/\\sqrt{\\lambda_{\\max}(M^{-1}K)}` with the lumped mass
@@ -173,10 +179,16 @@ def _critical_time_step(wave: AcousticWave, iterations: int = 80) -> float:
     distributed over several processes; this estimate only uses
     matrix-vector products and reductions, so it runs under MPI.
 
+    For the acoustic wave the mass is weighted by :math:`1/c^2` and the
+    stiffness is the Laplacian; for the elastic wave the mass is weighted by
+    :math:`\\rho` (the same for each component) and the stiffness is
+    :math:`\\lambda\\,\\nabla\\cdot u\\,\\nabla\\cdot v + 2\\mu\\,
+    \\varepsilon(u):\\varepsilon(v)`.
+
     Parameters
     ----------
-    wave : AcousticWave
-        Wave whose mesh, space and initial velocity are set.
+    wave : AcousticWave or IsotropicWave
+        Wave whose mesh, space and material are set.
     iterations : int, optional
         Number of power iterations. Default ``80``.
 
@@ -186,12 +198,20 @@ def _critical_time_step(wave: AcousticWave, iterations: int = 80) -> float:
         Critical time step (s).
     """
     V = wave.function_space
-    c = wave.initial_velocity_model
     v = fire.TestFunction(V)
     u = fire.TrialFunction(V)
     measure = fire.dx(**wave.quadrature_rule)
-    mass = fire.assemble((1.0 / (c * c)) * v * measure).dat.data_ro.copy()
-    stiffness = fire.inner(fire.grad(u), fire.grad(v)) * measure
+    if isinstance(wave, IsotropicWave):
+        ones = fire.Constant((1.0,) * wave.dimension)
+        mass = fire.assemble(wave.rho * fire.inner(ones, v) * measure)
+        stiffness = (wave.lmbda * fire.div(u) * fire.div(v)
+                     + 2.0 * wave.mu * fire.inner(fire.sym(fire.grad(u)),
+                                                  fire.sym(fire.grad(v)))) * measure
+    else:
+        c = wave.initial_velocity_model
+        mass = fire.assemble((1.0 / (c * c)) * v * measure)
+        stiffness = fire.inner(fire.grad(u), fire.grad(v)) * measure
+    mass = mass.dat.data_ro.copy()
     vector = fire.Function(V)
     comm = V.mesh().comm
     rng = np.random.default_rng(1234 + comm.rank)
@@ -200,10 +220,10 @@ def _critical_time_step(wave: AcousticWave, iterations: int = 80) -> float:
     for _ in range(iterations):
         product = fire.assemble(fire.action(stiffness, vector)).dat.data_ro
         current = vector.dat.data_ro
-        eigenvalue = (comm.allreduce(float(np.dot(current, product)))
-                      / comm.allreduce(float(np.dot(current, mass * current))))
+        eigenvalue = (comm.allreduce(float(np.vdot(current, product)))
+                      / comm.allreduce(float(np.vdot(current, mass * current))))
         nxt = product / mass
-        vector.dat.data[:] = nxt / np.sqrt(comm.allreduce(float(np.dot(nxt, nxt))))
+        vector.dat.data[:] = nxt / np.sqrt(comm.allreduce(float(np.vdot(nxt, nxt))))
     return 2.0 / np.sqrt(eigenvalue)
 
 
@@ -216,14 +236,17 @@ class _ReceiverSampler:
         Space of the sampled field.
     receivers : numpy.ndarray
         Receiver coordinates ``(z, x)``.
+    vector : bool, optional
+        The field is a vector (elastic displacement). Default ``False``.
     """
 
     def __init__(self, function_space: fire.FunctionSpace,
-                 receivers: np.ndarray) -> None:
+                 receivers: np.ndarray, vector: bool = False) -> None:
         self.comm = function_space.mesh().comm
         vom = fire.VertexOnlyMesh(function_space.mesh(), np.asarray(receivers))
-        self.points = fire.Function(fire.FunctionSpace(vom, "DG", 0))
-        self.ordered = fire.Function(fire.FunctionSpace(vom.input_ordering, "DG", 0))
+        space = fire.VectorFunctionSpace if vector else fire.FunctionSpace
+        self.points = fire.Function(space(vom, "DG", 0))
+        self.ordered = fire.Function(space(vom.input_ordering, "DG", 0))
 
     def __call__(self, u: fire.Function) -> np.ndarray:
         """Return the values of ``u`` at the receivers.
@@ -236,7 +259,8 @@ class _ReceiverSampler:
         Returns
         -------
         numpy.ndarray
-            Values in input order, broadcast to all ranks.
+            Values in input order, ``(n_receivers,)`` or, for a vector,
+            ``(n_receivers, dimension)``, broadcast to all ranks.
         """
         self.points.interpolate(u)
         self.ordered.interpolate(self.points)
@@ -245,10 +269,13 @@ class _ReceiverSampler:
 
 
 class TwoLevelPilot:
-    """Run two-level pilots on meshes, with spyro's acoustic solver.
+    """Run two-level pilots on meshes, with spyro's acoustic or elastic solver.
 
-    Each shot is propagated by its own :class:`~spyro.AcousticWave`, built from
-    ``dictionary`` with that single source, so every shot has its own adjoint.
+    Each shot is propagated by its own :class:`~spyro.AcousticWave` (or
+    :class:`~spyro.IsotropicWave`), built from ``dictionary`` with that single
+    source, so every shot has its own adjoint. The elastic wave is selected
+    by giving the material as a mapping; its traces are the displacement
+    components at the receivers, all of them in the trace error.
 
     Parameters
     ----------
@@ -256,8 +283,10 @@ class TwoLevelPilot:
         spyro model dictionary describing options, acquisition (all sources),
         time axis and boundary conditions. Its mesh entries are replaced by
         the pilot's meshes and its time step by the common pilot time step.
-    velocity : callable
-        ``velocity(z, x)``, sampled at the nodes of both spaces.
+    velocity : callable or mapping
+        Acoustic: ``velocity(z, x)``. Elastic: ``{"density": rho,
+        "p_wave_velocity": vp, "s_wave_velocity": vs}`` of such callables.
+        Sampled at the nodes of the scalar space of both meshes.
     window : callable, optional
         Time-receiver window of the trace error and of the adjoint functional,
         ``window(times, shot)``. ``None`` uses the full traces.
@@ -278,7 +307,7 @@ class TwoLevelPilot:
     """
 
     def __init__(self, dictionary: dict,
-                 velocity: Callable[[np.ndarray, np.ndarray], np.ndarray],
+                 velocity: Field | Mapping[str, Field],
                  window: Window | None = None, dt_fraction: float = 0.5,
                  accumulate_every: int = 1,
                  progress_bar: bool = False) -> None:
@@ -289,6 +318,7 @@ class TwoLevelPilot:
             raise ValueError("accumulate_every must be a positive integer.")
         self.dictionary = copy.deepcopy(dictionary)
         self.velocity = velocity
+        self.elastic = isinstance(velocity, Mapping)
         self.window = window
         self.dt_fraction = dt_fraction
         self.accumulate_every = accumulate_every
@@ -309,7 +339,8 @@ class TwoLevelPilot:
         """
         return len(self.sources)
 
-    def _wave(self, shot: int, mesh: fire.MeshGeometry | None) -> AcousticWave:
+    def _wave(self, shot: int, mesh: fire.MeshGeometry | None
+              ) -> AcousticWave | IsotropicWave:
         """Build the wave of one shot, optionally on a mesh.
 
         Parameters
@@ -321,8 +352,8 @@ class TwoLevelPilot:
 
         Returns
         -------
-        AcousticWave
-            The wave, with its velocity set when a mesh is given.
+        AcousticWave or IsotropicWave
+            The wave, with its material set when a mesh is given.
         """
         dictionary = copy.deepcopy(self.dictionary)
         dictionary["parallelism"] = {"type": "spatial"}
@@ -332,12 +363,23 @@ class TwoLevelPilot:
                               "mesh_type": "user_mesh", "mesh_file": None}
         dictionary["time_axis"]["gradient_sampling_frequency"] = 1
         dictionary["time_axis"]["output_frequency"] = 10**9
-        wave = AcousticWave(dictionary=dictionary)
+        if not self.elastic:
+            wave = AcousticWave(dictionary=dictionary)
+            if mesh is not None:
+                wave.set_mesh(user_mesh=mesh)
+                wave.set_initial_velocity_model(
+                    velocity_model_function=nodal_velocity(wave.function_space,
+                                                           self.velocity))
+            return wave
+        wave = IsotropicWave(dictionary=dictionary)
         if mesh is not None:
             wave.set_mesh(user_mesh=mesh)
-            wave.set_initial_velocity_model(
-                velocity_model_function=nodal_velocity(wave.function_space,
-                                                       self.velocity))
+            space = create_function_space(mesh, wave.method, wave.degree)
+            wave.input_dictionary["synthetic_data"] = {
+                "type": "object", "real_velocity_file": None,
+                **{name: nodal_velocity(space, values)
+                   for name, values in self.velocity.items()}}
+            wave.initialize_physical_parameters()
         return wave
 
     def load_meshes(self, mesh_file: str, levels: int = 0
@@ -580,15 +622,16 @@ class TwoLevelPilot:
         return cell_values
 
     @staticmethod
-    def _trace_error(coarse: AcousticWave, fine: AcousticWave,
+    def _trace_error(coarse: AcousticWave | IsotropicWave,
+                     fine: AcousticWave | IsotropicWave,
                      mask: np.ndarray) -> float:
         """Relative windowed trace error of the coarse level.
 
         Parameters
         ----------
-        coarse : AcousticWave
+        coarse : AcousticWave or IsotropicWave
             Coarse wave, already solved.
-        fine : AcousticWave
+        fine : AcousticWave or IsotropicWave
             Refined wave, already solved.
         mask : numpy.ndarray
             Window of the shot, ``(steps, n_receivers)``.
@@ -600,12 +643,16 @@ class TwoLevelPilot:
         """
         d_coarse = coarse.forward_solution_receivers
         d_fine = fine.forward_solution_receivers
+        # A vector record has a trailing component axis.
+        mask = mask.reshape(mask.shape + (1,) * (np.ndim(d_fine) - mask.ndim))
         difference = np.where(mask, d_coarse - d_fine, 0.0)
         reference = np.where(mask, d_fine, 0.0)
         return float(np.linalg.norm(difference) / np.linalg.norm(reference))
 
-    def _refined_with_adjoint(self, shot: int, coarse: AcousticWave,
-                              fine: AcousticWave, mask: np.ndarray,
+    def _refined_with_adjoint(self, shot: int,
+                              coarse: AcousticWave | IsotropicWave,
+                              fine: AcousticWave | IsotropicWave,
+                              mask: np.ndarray,
                               result: PilotResult, skip_below: float | None = None
                               ) -> tuple[np.ndarray | None, float]:
         """Refined forward, its implemented adjoint and the cell indicator.
@@ -619,9 +666,9 @@ class TwoLevelPilot:
         ----------
         shot : int
             Source index.
-        coarse : AcousticWave
+        coarse : AcousticWave or IsotropicWave
             Coarse wave, already solved with its states stored.
-        fine : AcousticWave
+        fine : AcousticWave or IsotropicWave
             Refined wave, not yet solved.
         mask : numpy.ndarray
             Window of the shot, ``(steps, n_receivers)``.
@@ -669,8 +716,9 @@ class TwoLevelPilot:
             else:
                 fire.prolong(states[index], target)
 
-        sampler = _ReceiverSampler(V_f, self.receivers)
-        record = np.zeros((steps, len(self.receivers)))
+        sampler = _ReceiverSampler(V_f, self.receivers, vector=self.elastic)
+        components = (fine.dimension,) if self.elastic else ()
+        record = np.zeros((steps, len(self.receivers)) + components)
         for n in range(steps):
             prolong(n, w_np1)
             record[n] = sampler(w_np1)
@@ -739,7 +787,7 @@ class TwoLevelPilot:
             lam.assign(scale * adjoint)
             if wavelet[n] != 0.0:
                 sweep["source"] += wavelet[n] * comm.allreduce(
-                    float(np.dot(source.dat.data_ro, lam.dat.data_ro)))
+                    float(np.vdot(source.dat.data_ro, lam.dat.data_ro)))
             if every == 1:
                 # Going backwards, consecutive steps share two states.
                 if n == steps - 1:

@@ -116,6 +116,8 @@ def windowed_comparison(traces: np.ndarray, reference: np.ndarray,
         ``correlation`` (cosine between ``d`` and ``d^{ref}`` in the window),
         and the squared norms used by the aggregate error.
     """
+    # A vector (elastic) record has a trailing component axis.
+    mask = mask.reshape(mask.shape + (1,) * (traces.ndim - mask.ndim))
     d = np.where(mask, traces, 0.0)
     r = np.where(mask, reference, 0.0)
     difference2 = float(np.sum((d - r) ** 2))
@@ -143,7 +145,8 @@ def run_case(problem: MarmousiProblem, mesh: fire.MeshGeometry, dt: float,
     steps_per_sample : int
         Steps between two samples.
     reference : numpy.ndarray
-        ``(shots, samples, receivers)``.
+        ``(shots, samples, receivers)``, with a trailing component axis for
+        the elastic wave.
     sample_dt : float
         Sampling interval (s).
 
@@ -153,7 +156,7 @@ def run_case(problem: MarmousiProblem, mesh: fire.MeshGeometry, dt: float,
         Summary of the case and the sampled traces ``(shots, samples,
         receivers)``.
     """
-    n_shots, n_samples, _ = reference.shape
+    n_shots, n_samples = reference.shape[:2]
     times = np.arange(n_samples) * sample_dt
     traces = np.zeros_like(reference)
     per_shot = []
@@ -174,8 +177,8 @@ def run_case(problem: MarmousiProblem, mesh: fire.MeshGeometry, dt: float,
     total = np.sqrt(sum(s["difference2"] for s in per_shot)
                     / sum(s["reference2"] for s in per_shot))
     summary = {
-        "dofs": fire.FunctionSpace(mesh, "KMV", problem.pilot.dictionary[
-            "options"]["degree"]).dim(),
+        "dofs": problem.components * fire.FunctionSpace(
+            mesh, "KMV", problem.pilot.dictionary["options"]["degree"]).dim(),
         "dt": dt, "steps_per_sample": steps_per_sample,
         "error_per_shot": [s["error"] for s in per_shot],
         "error_worst": max(s["error"] for s in per_shot),

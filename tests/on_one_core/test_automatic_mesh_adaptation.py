@@ -276,6 +276,87 @@ def test_shot_records_reproduce_pilot_error(cpw_mesh: str) -> None:
     assert error == pytest.approx(result.trace_errors[0], rel=1e-10)
 
 
+def elastic_dictionary(final_time: float = 0.35, damping: bool = False) -> dict:
+    """The small test problem with the isotropic elastic wave.
+
+    Vertical point force, traction-free top and Stacey conditions on the
+    bottom and sides; the material placeholders are replaced by the pilot.
+
+    Parameters
+    ----------
+    final_time : float, optional
+        Duration (s).
+    damping : bool, optional
+        Quadratic damping layer in the pad.
+
+    Returns
+    -------
+    dict
+        Model dictionary for :class:`spyro.IsotropicWave`.
+    """
+    case = dictionary(final_time=final_time, damping=damping)
+    case["acquisition"]["amplitude"] = np.array([1.0, 0.0])
+    case["synthetic_data"] = {"type": "object", "density": 1.0,
+                              "p_wave_velocity": 2.0, "s_wave_velocity": 1.0,
+                              "real_velocity_file": None}
+    case["absorving_boundary_conditions"] = {
+        "status": True, "abc_type": "nrbc", "absorb_top": False,
+        "nrbc": {"type": "Stacey", "dt_scheme": "backward"},
+        "damping_layer": ({"pad_length": DOMAIN.pad, "reflection": 1e-3}
+                          if damping else None)}
+    return case
+
+
+def elastic_material() -> dict:
+    """Two-layer elastic material, :math:`v_s = v_p/2` and unit density.
+
+    Returns
+    -------
+    dict
+        Callables of ``(z, x)`` keyed by material parameter.
+    """
+    return {"density": lambda z, x: np.ones_like(np.asarray(z, dtype=float)),
+            "p_wave_velocity": two_layer,
+            "s_wave_velocity": lambda z, x: 0.5 * two_layer(z, x)}
+
+
+@pytest.mark.parametrize("damping", [False, True])
+def test_elastic_pilot_adjoint_identity_quick(cpw_mesh: str, damping: bool) -> None:
+    """The elastic adjoint indicator closes the same identity.
+
+    Parameters
+    ----------
+    cpw_mesh : str
+        Mesh fixture.
+    damping : bool
+        Damping layer in the pad.
+    """
+    pilot = TwoLevelPilot(elastic_dictionary(damping=damping), elastic_material())
+    result = pilot.run(cpw_mesh, compute_indicator=True)
+    assert result.adjoint_shots == [0]
+    assert result.identity_ratios[0] == pytest.approx(-1.0, abs=1e-8)
+    if fire.COMM_WORLD.rank == 0:
+        assert result.indicators.shape == (1, result.centroids.shape[0])
+
+
+def test_elastic_shot_records_reproduce_pilot_error(cpw_mesh: str) -> None:
+    """Displacement records, both components, give the pilot's trace error.
+
+    Parameters
+    ----------
+    cpw_mesh : str
+        Mesh fixture.
+    """
+    pilot = TwoLevelPilot(elastic_dictionary(), elastic_material())
+    result = pilot.run(cpw_mesh)
+    coarse_mesh, fine_mesh = pilot.load_meshes(cpw_mesh, levels=1)
+    coarse = pilot.shot_record(0, coarse_mesh, result.dt)
+    fine = pilot.shot_record(0, fine_mesh, result.dt)
+    assert coarse.shape == fine.shape == (result.steps, len(RECEIVERS), 2)
+    error = np.linalg.norm(coarse - fine) / np.linalg.norm(fine)
+    assert error == pytest.approx(result.trace_errors[0], rel=1e-10)
+
+
 @pytest.mark.slow
 @heavy
 @pytest.mark.parametrize("free_surface", [True, False])

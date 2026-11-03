@@ -149,6 +149,9 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         # Controls of the UFL-derived implemented adjoint; ``None`` selects
         # every independent physical parameter.
         self.implemented_adjoint_control_parameters = None
+        # Dirichlet conditions of the forward step, also applied (homogeneous)
+        # by the UFL-derived adjoint.
+        self.bcs = []
         self.automated_adjoint = None
         self.functional_value = None
         self.misfit = None

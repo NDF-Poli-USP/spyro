@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import spyro
-from spyro.solvers.acoustic_solver_construction_no_pml import damping_profile
+from spyro.solvers.damping_layer import damping_profile
 
 PAD = 0.25
 
