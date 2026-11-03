@@ -132,7 +132,12 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--max-iterations", type=int, default=6)
     parser.add_argument("--eta-reliable", type=float, default=0.3,
                         help="initial CPW phase stops when the pilot error is below this")
+    parser.add_argument("--p0", type=float, default=1.8,
+                        help="initial convergence rate p (error ~ N^(-p/2)), used "
+                             "until two iterations give a measured rate")
     parser.add_argument("--growth-min", type=float, default=1.15)
+    parser.add_argument("--growth-max", type=float, default=4.0,
+                        help="largest DOF growth per iteration")
     parser.add_argument("--growth-safety", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=0)
     return parser.parse_args()
@@ -332,9 +337,10 @@ def main() -> None:
                                 initial_cpw=initial_cpw,
                                 cpw_start=args.cpw_start,
                                 cpw_factor=args.cpw_factor,
-                                eta_reliable=args.eta_reliable,
+                                eta_reliable=args.eta_reliable, p0=args.p0,
                                 max_iterations=args.max_iterations,
                                 growth_min=args.growth_min,
+                                growth_max=args.growth_max,
                                 growth_safety=args.growth_safety, seed=args.seed)
     loop = AutomaticMeshAdaptation(args.strategy, problem.pilot,
                                    problem.velocity, problem.domain,
