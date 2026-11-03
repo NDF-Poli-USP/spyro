@@ -124,6 +124,11 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--output", required=True, help="output directory")
     parser.add_argument("--theta", type=float, default=0.8)
     parser.add_argument("--initial-cpw", default="auto")
+    parser.add_argument("--cpw-start", type=float, default=2.0,
+                        help="first C of the initial CPW phase (C per wavelength of "
+                             "the sizing velocity: vp acoustic, vs elastic)")
+    parser.add_argument("--cpw-factor", type=float, default=1.5,
+                        help="factor of C between meshes of the initial phase")
     parser.add_argument("--max-iterations", type=int, default=6)
     parser.add_argument("--eta-reliable", type=float, default=0.3,
                         help="initial CPW phase stops when the pilot error is below this")
@@ -325,6 +330,8 @@ def main() -> None:
     initial_cpw = args.initial_cpw if args.initial_cpw == "auto" else float(args.initial_cpw)
     parameters = LoopParameters(tolerance=args.tol, theta=args.theta,
                                 initial_cpw=initial_cpw,
+                                cpw_start=args.cpw_start,
+                                cpw_factor=args.cpw_factor,
                                 eta_reliable=args.eta_reliable,
                                 max_iterations=args.max_iterations,
                                 growth_min=args.growth_min,
