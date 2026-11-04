@@ -20,7 +20,7 @@ from spyro.adaptivity import (AdaptiveSizeField, RectangularDomain,
 from spyro.adaptivity.automatic_loop import (AutomaticMeshAdaptation,
                                              LoopParameters)
 from spyro.adaptivity.mesh_generation import mean_edge_lengths
-from spyro.adaptivity.size_fields import VelocityGrid
+from spyro.adaptivity.size_fields import VelocityGrid, size_perturbation
 
 INTERFACE = -0.3
 # The pilot and loop tests take minutes (several refined adjoint solves);
@@ -179,6 +179,32 @@ def test_velocity_grid_scaled() -> None:
     assert (scaled.z0, scaled.x0, scaled.dz, scaled.dx) == (grid.z0, grid.x0,
                                                             grid.dz, grid.dx)
     np.testing.assert_allclose(scaled(z, x), 0.25 * grid(z, x))
+
+
+def test_size_perturbation_statistics() -> None:
+    """Seed 0 is unperturbed; other seeds are smooth, reproducible and distinct."""
+    shape, spacing = (120, 160), 0.005
+    np.testing.assert_array_equal(size_perturbation(shape, spacing, 0), 1.0)
+    first = size_perturbation(shape, spacing, 1)
+    np.testing.assert_array_equal(first, size_perturbation(shape, spacing, 1))
+    assert first.mean() == pytest.approx(1.0)
+    assert first.std() == pytest.approx(0.03)
+    assert np.abs(np.diff(first, axis=1)).max() < 0.01
+    assert not np.allclose(first, size_perturbation(shape, spacing, 2))
+
+
+def test_size_perturbation_gives_a_different_mesh(tmp_path) -> None:
+    """gmsh alone repeats the mesh; the perturbed size field changes it."""
+    size = cpw_size(3.0)
+    factor = size_perturbation(size.values.shape, size.dz, 1)
+    meshes = {}
+    for name, field, seed in [("plain", size, 0), ("gmsh_seed", size, 1),
+                              ("perturbed", size.scaled(factor), 1)]:
+        path = generate_mesh(tmp_path / f"{name}.msh", DOMAIN, field, seed=seed)
+        meshes[name] = read_triangulation(path)
+    assert np.array_equal(meshes["plain"][0], meshes["gmsh_seed"][0])
+    assert (meshes["plain"][1].shape != meshes["perturbed"][1].shape
+            or not np.allclose(meshes["plain"][0], meshes["perturbed"][0]))
 
 
 def test_mesh_markers_interface_and_dofs(cpw_mesh: str) -> None:

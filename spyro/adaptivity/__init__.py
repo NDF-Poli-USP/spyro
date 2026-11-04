@@ -10,7 +10,7 @@ from .mesh_generation import (RectangularDomain, generate_mesh,
                               read_triangulation, local_mesh_size,
                               count_kmv_dofs)
 from .size_fields import (VelocityGrid, AdaptiveSizeField, gradient_density,
-                          adjoint_density)
+                          adjoint_density, size_perturbation)
 from .pilot import TwoLevelPilot, PilotResult
 
 __all__ = [
@@ -23,6 +23,7 @@ __all__ = [
     "AdaptiveSizeField",
     "gradient_density",
     "adjoint_density",
+    "size_perturbation",
     "TwoLevelPilot",
     "PilotResult",
 ]

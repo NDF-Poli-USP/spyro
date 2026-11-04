@@ -84,13 +84,14 @@ class VelocityGrid:
         return ((1 - tz) * (1 - tx) * v[i, j] + tz * (1 - tx) * v[i + 1, j]
                 + (1 - tz) * tx * v[i, j + 1] + tz * tx * v[i + 1, j + 1])
 
-    def scaled(self, factor: float) -> VelocityGrid:
+    def scaled(self, factor: float | np.ndarray) -> VelocityGrid:
         """The same grid with every value multiplied by ``factor``.
 
         Parameters
         ----------
-        factor : float
-            Multiplier, e.g. :math:`1/(C f)` for the uniform-CPW edge length.
+        factor : float or numpy.ndarray
+            Multiplier, e.g. :math:`1/(C f)` for the uniform-CPW edge length,
+            or an array of the grid's shape (see :func:`size_perturbation`).
 
         Returns
         -------
@@ -167,6 +168,44 @@ def adjoint_density(centroids: np.ndarray, cell_indicators: np.ndarray,
     deposit = np.zeros((len(z), len(x)))
     np.add.at(deposit, (iz, ix), combined)
     return gaussian_filter(deposit, smoothing / spacing, mode="nearest") / spacing**2
+
+
+def size_perturbation(shape: tuple[int, int], spacing: float, seed: int,
+                      amplitude: float = 0.03, correlation: float = 0.1
+                      ) -> np.ndarray:
+    """Smooth random factor on a mesh size, for mesh replicas.
+
+    gmsh's Frontal-Delaunay algorithm is deterministic: one size field gives
+    one mesh whatever ``Mesh.RandomSeed`` is. A replica ``seed > 0``
+    therefore multiplies the size by :math:`1 + A\\,\\xi_s(x)`, with
+    :math:`\\xi_s` a Gaussian field smoothed over ``correlation`` and
+    normalized to zero mean and unit standard deviation. Seed 0 is not
+    perturbed. Every strategy of one replica uses the same field.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        Grid shape ``(n_z, n_x)``.
+    spacing : float
+        Grid spacing (km).
+    seed : int
+        Replica; 0 returns ones.
+    amplitude : float, optional
+        Standard deviation :math:`A` of the factor. Default ``0.03``.
+    correlation : float, optional
+        Standard deviation of the Gaussian smoothing (km). Default ``0.1``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Factor of shape ``shape``.
+    """
+    if seed == 0 or amplitude == 0.0:
+        return np.ones(shape)
+    rng = np.random.default_rng(1000 + seed)
+    xi = gaussian_filter(rng.standard_normal(shape), correlation / spacing,
+                         mode="wrap")
+    return 1.0 + amplitude * (xi - xi.mean()) / xi.std()
 
 
 class AdaptiveSizeField:

@@ -59,7 +59,7 @@ from .mesh_generation import (RectangularDomain, count_kmv_dofs,
                               read_triangulation)
 from .pilot import PilotResult, TwoLevelPilot
 from .size_fields import (AdaptiveSizeField, VelocityGrid, adjoint_density,
-                          gradient_density)
+                          gradient_density, size_perturbation)
 
 
 T = TypeVar("T")
@@ -118,7 +118,14 @@ class LoopParameters:
     dof_tolerance : float, optional
         Relative tolerance of the budget of an adaptive mesh. Default ``0.02``.
     seed : int, optional
-        gmsh seed of the meshes. Default ``0``.
+        Mesh replica. Seed 0 uses the size fields as they are; a seed
+        :math:`s > 0` multiplies every size field by the smooth random factor
+        of :func:`~spyro.adaptivity.size_fields.size_perturbation`, the same
+        for every strategy, and is also gmsh's random seed. Default ``0``.
+    size_perturbation : float, optional
+        Standard deviation of that factor. Default ``0.03``.
+    perturbation_correlation : float, optional
+        Correlation length of that factor (km). Default ``0.1``.
     """
 
     tolerance: float
@@ -139,6 +146,8 @@ class LoopParameters:
     cmax_ratio: float = 1.25
     dof_tolerance: float = 0.02
     seed: int = 0
+    size_perturbation: float = 0.03
+    perturbation_correlation: float = 0.1
 
 
 class AutomaticMeshAdaptation:
@@ -200,6 +209,9 @@ class AutomaticMeshAdaptation:
         self.z, self.x = domain.grid(parameters.grid_spacing)
         Z, X = np.meshgrid(self.z, self.x, indexing="ij")
         self.grid_velocity = velocity(Z, X)
+        self.size_factor = size_perturbation(
+            Z.shape, parameters.grid_spacing, parameters.seed,
+            parameters.size_perturbation, parameters.perturbation_correlation)
         self.components = int(components)
         self.grid_gradient_velocities = [v(Z, X) for v in gradient_velocities]
         self.interior = domain.in_interior(Z, X)
@@ -274,8 +286,9 @@ class AutomaticMeshAdaptation:
             """
             if not path.exists():
                 spacing = self.parameters.grid_spacing
-                size = VelocityGrid(self.grid_velocity / (cpw * self.frequency),
-                                    self.z[0], self.x[0], spacing, spacing)
+                size = VelocityGrid(
+                    self.grid_velocity * self.size_factor / (cpw * self.frequency),
+                    self.z[0], self.x[0], spacing, spacing)
                 generate_mesh(path, self.domain, size, self.conforming_depths,
                               seed=self.parameters.seed)
             return path, self._dofs(path)
@@ -327,8 +340,8 @@ class AutomaticMeshAdaptation:
             dofs = 0
             for _ in range(6):
                 field.set_scale(scale)
-                generate_mesh(path, self.domain, field.grid, self.conforming_depths,
-                              seed=p.seed)
+                generate_mesh(path, self.domain, field.grid.scaled(self.size_factor),
+                              self.conforming_depths, seed=p.seed)
                 dofs = self._dofs(path)
                 if abs(dofs / target - 1.0) <= p.dof_tolerance:
                     break
