@@ -6,6 +6,12 @@ from ..domains.space import create_function_space
 from ..utils.typing import WaveType
 import numpy as np
 
+#: Solver time steps by which receiver data leads its time label. The time
+#: loop records before each solve, so sample `i` holds the field at time
+#: `i * dt` and there is no offset. Code comparing receiver data with a time
+#: series sampled at `i * dt` shifts that series by `RECEIVER_STEP_OFFSET * dt`.
+RECEIVER_STEP_OFFSET = 0
+
 
 class Receivers(Delta_projector):
     """Eveluate data at points based on Dirac Delta projection.
