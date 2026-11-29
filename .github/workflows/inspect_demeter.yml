@@ -7,23 +7,14 @@ jobs:
   inspect:
     runs-on: [self-hosted, demeter]
     steps:
-      - name: Install VS Code CLI
-        shell: bash
-        run: |
-          set -e
+        - name: Diagnose VS Code download
+          shell: bash
+          run: |
+            URL="https://code.visualstudio.com/sha/download?build=stable&os=cli-linux-x64"
 
-          mkdir -p "$HOME/.local/bin"
-          cd /tmp
+            echo "HTTP response:"
+            curl -sSL -w '\nHTTP status: %{http_code}\nFinal URL: %{url_effective}\nContent type: %{content_type}\nDownloaded: %{size_download} bytes\n' \
+            "$URL" -o /tmp/vscode_response
 
-          curl -L \
-            "https://code.visualstudio.com/sha/download?build=stable&os=cli-linux-x64" \
-            -o vscode_cli.tar.gz
-
-          tar -xzf vscode_cli.tar.gz
-          mv code "$HOME/.local/bin/code"
-
-          echo "VS Code CLI version:"
-          "$HOME/.local/bin/code" --version
-
-          echo "Installation completed!"
-
+            echo "Response body:"
+            cat /tmp/vscode_response
