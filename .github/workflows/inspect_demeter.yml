@@ -1,12 +1,11 @@
 
-name: Start VS Code Tunnel
+name: Install VS Code CLI
 
 on:
-  workflow_dispatch:
+  push:
 
 jobs:
-  start-tunnel:
-    name: Start tunnel on demeter
+  install:
     runs-on: [self-hosted, demeter]
     timeout-minutes: 360
 
