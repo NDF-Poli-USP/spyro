@@ -6,17 +6,6 @@ on:
 jobs:
   inspect:
     runs-on: [self-hosted, demeter]
-
-    
-name: Install VS Code CLI
-
-on:
-  push:
-
-jobs:
-  install:
-    runs-on: [self-hosted, demeter]
-
     steps:
       - name: Install VS Code CLI
         shell: bash
