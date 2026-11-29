@@ -9,28 +9,14 @@ jobs:
     runs-on: [self-hosted, demeter]
 
     steps:
-      - name: Install VS Code CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p "$HOME/.local/bin"
-          cd /tmp
-
-          URL="https://update.code.visualstudio.com/latest/cli-linux-x64/stable"
-
-          echo "Downloading from $URL"
-          curl -fSL "$URL" -o vscode_cli.tar.gz
-
-          echo "Checking downloaded archive..."
-          file vscode_cli.tar.gz
-          ls -lh vscode_cli.tar.gz
-
-          tar -xzf vscode_cli.tar.gz
-
-          install -m 755 code "$HOME/.local/bin/code"
-
-          echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
-
-          echo "Installed version:"
-          "$HOME/.local/bin/code" --version
+     - name: Check VS Code tunnel environment
+       shell: bash
+       run: |
+        echo "User: $(whoami)"
+        echo "Home: $HOME"
+        echo "OpenSSL:"
+        openssl version
+        echo "VS Code CLI:"
+        "$HOME/.local/bin/code" --version
+        echo "Tunnel options:"
+        "$HOME/.local/bin/code" tunnel --help
