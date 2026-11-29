@@ -1,91 +1,85 @@
 
-name: Install VS Code CLI
+name: Start VS Code Tunnel
 
 on:
-  push:
+  workflow_dispatch:
 
 jobs:
-  install:
+  start-tunnel:
+    name: Start tunnel on demeter
     runs-on: [self-hosted, demeter]
+    timeout-minutes: 360
 
     steps:
-     
-      - name: Authenticate and install VS Code tunnel
+      - name: Verify existing authentication
         shell: bash
         run: |
           set -euo pipefail
 
           CODE="$HOME/.local/bin/code"
-          FIFO="$RUNNER_TEMP/vscode-login.fifo"
-          PUBKEY="$RUNNER_TEMP/tunnel-handoff-public.pem"
 
-          # Public key: safe to include in a public workflow.
-          cat > "$PUBKEY" <<'PEM'
-          -----BEGIN PUBLIC KEY-----
-          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAz7k0CIVm/vD5d5eI+Hsq
-          BIyNawvx2fLzdWQ01SFRgNf7IN7WhSH2DEiggoJhCD1Ln4jrom3hM4k/zTrgtGiu
-          RDj3oOPi9HeUDQbSOITiA2gizSD/OsGdNdvA9PziHtiv0DJuFdh7itnkQhpimMH5
-          Zpvqh9nI50aPz6csScS+RLq1D1yrjETJxQUu5CGHpeIoh308GtV5ahe5o4JfmEvV
-          baIMaWUYmCZyEa2Yv+5iwrhzX67bEzQwreZp7YE2OTxEDsOEx7h2wulbQgsZjIrx
-          xUjKSn7cBJ4glTMKGhHkO82xHPBgX7hXTlbygEFAhQBSKHkDCR4L5rIwZH6BwdpL
-          rMJgFzu2ANcDNQ+IJizqpGdxKKWFN6g1LvIV9hrB/AlFJKzaBNCEGViA+nA8cS2E
-          SG5TFycMQ/BoLJ2pMU1ajmx9qqQqjF7Qo77EWCgXy7zCNT9uc4vedIpZpM7i0Z7Z
-          fiao7oYGmf/5Znf2+6Tm4sg4tW1UWdy9eUqLe7Z+MWD3AgMBAAE=
-          -----END PUBLIC KEY-----
-          PEM
+          echo "Checking VS Code CLI..."
+          "$CODE" --version
 
-          rm -f "$FIFO"
-          mkfifo "$FIFO"
-          trap 'rm -f "$FIFO"' EXIT
+          echo "Checking tunnel authentication..."
+          "$CODE" tunnel user show
 
-          echo "Starting GitHub authentication..."
-          echo "Waiting for encrypted device code."
+      - name: Start VS Code tunnel
+        shell: bash
+        run: |
+          set -euo pipefail
 
-          timeout 15m "$CODE" tunnel user login --provider github \
-            > "$FIFO" 2>&1 &
-          LOGIN_PID=$!
+          CODE="$HOME/.local/bin/code"
+          TUNNEL_DIR="$HOME/.vscode-tunnel"
+          LOG="$TUNNEL_DIR/tunnel.log"
+          PIDFILE="$TUNNEL_DIR/tunnel.pid"
 
-          FOUND_CODE=0
+          mkdir -p "$TUNNEL_DIR"
 
-          while IFS= read -r line || [[ -n "$line" ]]; do
-            if [[ "$line" =~ ([A-Za-z0-9]{4}-[A-Za-z0-9]{4}) ]] \
-               && [[ "$FOUND_CODE" -eq 0 ]]; then
+          # Avoid accidentally starting a second tunnel.
+          if [ -f "$PIDFILE" ]; then
+            OLD_PID=$(cat "$PIDFILE")
 
-              DEVICE_CODE="${BASH_REMATCH[1]}"
-
-              ENCRYPTED_CODE=$(
-                printf '%s' "$DEVICE_CODE" |
-                openssl pkeyutl -encrypt \
-                  -pubin -inkey "$PUBKEY" \
-                  -pkeyopt rsa_padding_mode:oaep \
-                  -pkeyopt rsa_oaep_md:sha256 |
-                base64 -w0
-              )
-
-              echo "ENCRYPTED_DEVICE_CODE=$ENCRYPTED_CODE"
-              echo "Open https://github.com/login/device on your computer."
-              FOUND_CODE=1
+            if kill -0 "$OLD_PID" 2>/dev/null; then
+              echo "A tunnel process is already running (PID $OLD_PID)."
+              exit 1
             fi
-          done < "$FIFO"
 
-          wait "$LOGIN_PID"
+            rm -f "$PIDFILE"
+          fi
 
-          if [[ "$FOUND_CODE" -ne 1 ]]; then
-            echo "::error::No device code was captured."
+          echo "Starting VS Code tunnel..."
+
+          nohup "$CODE" tunnel \
+            --name demeter \
+            --accept-server-license-terms \
+            > "$LOG" 2>&1 < /dev/null &
+
+          TUNNEL_PID=$!
+          echo "$TUNNEL_PID" > "$PIDFILE"
+
+          echo "Tunnel PID: $TUNNEL_PID"
+
+          # Give the CLI time to initialize.
+          sleep 10
+
+          if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+            echo "Tunnel process exited unexpectedly."
+            cat "$LOG"
             exit 1
           fi
 
-          echo "GitHub authentication completed."
+          echo "Tunnel process is running."
+          echo "Initial log output:"
+          head -n 40 "$LOG"
 
-          "$CODE" tunnel service install \
-            --name demeter \
-            --accept-server-license-terms
+          echo "Waiting for VS Code connection."
+          echo "The job must remain active during this bootstrap."
 
-          echo "Tunnel status:"
-          "$CODE" tunnel status
+          while kill -0 "$TUNNEL_PID" 2>/dev/null; do
+            sleep 30
+          done
 
-          echo "User lingering status:"
-          loginctl show-user olender -p Linger || true
-
-          echo "User service status:"
-          systemctl --user is-active code-tunnel.service || true
+          echo "Tunnel process exited."
+          cat "$LOG"
+          exit 1
