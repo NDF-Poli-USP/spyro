@@ -7,13 +7,34 @@ jobs:
   inspect:
     runs-on: [self-hosted, demeter]
 
+    
+name: Install VS Code CLI
+
+on:
+  push:
+
+jobs:
+  install:
+    runs-on: [self-hosted, demeter]
+
     steps:
-      - name: Identify workstation
+      - name: Install VS Code CLI
         shell: bash
         run: |
-          echo "Hostname: $(hostname)"
-          echo "User: $(whoami)"
-          echo "Home: $HOME"
-          echo "Architecture: $(uname -m)"
-          echo "VS Code CLI:"
-          command -v code || echo "Not installed"
+          set -e
+
+          mkdir -p "$HOME/.local/bin"
+          cd /tmp
+
+          curl -L \
+            "https://code.visualstudio.com/sha/download?build=stable&os=cli-linux-x64" \
+            -o vscode_cli.tar.gz
+
+          tar -xzf vscode_cli.tar.gz
+          mv code "$HOME/.local/bin/code"
+
+          echo "VS Code CLI version:"
+          "$HOME/.local/bin/code" --version
+
+          echo "Installation completed!"
+
