@@ -1,7 +1,7 @@
 name: Inspect Demeter
 
 on:
-  workflow_dispatch:
+  push:
 
 jobs:
   inspect:
@@ -9,9 +9,11 @@ jobs:
 
     steps:
       - name: Identify workstation
+        shell: bash
         run: |
           echo "Hostname: $(hostname)"
           echo "User: $(whoami)"
           echo "Home: $HOME"
           echo "Architecture: $(uname -m)"
-          command -v code || echo "VS Code CLI not installed"
+          echo "VS Code CLI:"
+          command -v code || echo "Not installed"
