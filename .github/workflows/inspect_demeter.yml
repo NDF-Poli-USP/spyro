@@ -1,0 +1,17 @@
+name: Inspect Demeter
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    runs-on: [self-hosted, demeter]
+
+    steps:
+      - name: Identify workstation
+        run: |
+          echo "Hostname: $(hostname)"
+          echo "User: $(whoami)"
+          echo "Home: $HOME"
+          echo "Architecture: $(uname -m)"
+          command -v code || echo "VS Code CLI not installed"
