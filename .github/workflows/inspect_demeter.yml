@@ -1,20 +1,36 @@
-name: Inspect Demeter
+
+name: Install VS Code CLI
 
 on:
   push:
 
 jobs:
-  inspect:
+  install:
     runs-on: [self-hosted, demeter]
+
     steps:
-        - name: Diagnose VS Code download
-          shell: bash
-          run: |
-            URL="https://code.visualstudio.com/sha/download?build=stable&os=cli-linux-x64"
+      - name: Install VS Code CLI
+        shell: bash
+        run: |
+          set -euo pipefail
 
-            echo "HTTP response:"
-            curl -sSL -w '\nHTTP status: %{http_code}\nFinal URL: %{url_effective}\nContent type: %{content_type}\nDownloaded: %{size_download} bytes\n' \
-            "$URL" -o /tmp/vscode_response
+          mkdir -p "$HOME/.local/bin"
+          cd /tmp
 
-            echo "Response body:"
-            cat /tmp/vscode_response
+          URL="https://update.code.visualstudio.com/latest/cli-linux-x64/stable"
+
+          echo "Downloading from $URL"
+          curl -fSL "$URL" -o vscode_cli.tar.gz
+
+          echo "Checking downloaded archive..."
+          file vscode_cli.tar.gz
+          ls -lh vscode_cli.tar.gz
+
+          tar -xzf vscode_cli.tar.gz
+
+          install -m 755 code "$HOME/.local/bin/code"
+
+          echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
+
+          echo "Installed version:"
+          "$HOME/.local/bin/code" --version
