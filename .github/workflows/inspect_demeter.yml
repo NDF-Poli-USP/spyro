@@ -9,11 +9,83 @@ jobs:
     runs-on: [self-hosted, demeter]
 
     steps:
-     - name: Inspect tunnel authentication commands
-       shell: bash
-       run: |
-        "$HOME/.local/bin/code" tunnel user --help
-        echo "----- LOGIN OPTIONS -----"
-        "$HOME/.local/bin/code" tunnel user login --help
-        echo "----- SERVICE OPTIONS -----"
-        "$HOME/.local/bin/code" tunnel service --help
+     
+      - name: Authenticate and install VS Code tunnel
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          CODE="$HOME/.local/bin/code"
+          FIFO="$RUNNER_TEMP/vscode-login.fifo"
+          PUBKEY="$RUNNER_TEMP/tunnel-handoff-public.pem"
+
+          # Public key: safe to include in a public workflow.
+          cat > "$PUBKEY" <<'PEM'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAz7k0CIVm/vD5d5eI+Hsq
+          BIyNawvx2fLzdWQ01SFRgNf7IN7WhSH2DEiggoJhCD1Ln4jrom3hM4k/zTrgtGiu
+          RDj3oOPi9HeUDQbSOITiA2gizSD/OsGdNdvA9PziHtiv0DJuFdh7itnkQhpimMH5
+          Zpvqh9nI50aPz6csScS+RLq1D1yrjETJxQUu5CGHpeIoh308GtV5ahe5o4JfmEvV
+          baIMaWUYmCZyEa2Yv+5iwrhzX67bEzQwreZp7YE2OTxEDsOEx7h2wulbQgsZjIrx
+          xUjKSn7cBJ4glTMKGhHkO82xHPBgX7hXTlbygEFAhQBSKHkDCR4L5rIwZH6BwdpL
+          rMJgFzu2ANcDNQ+IJizqpGdxKKWFN6g1LvIV9hrB/AlFJKzaBNCEGViA+nA8cS2E
+          SG5TFycMQ/BoLJ2pMU1ajmx9qqQqjF7Qo77EWCgXy7zCNT9uc4vedIpZpM7i0Z7Z
+          fiao7oYGmf/5Znf2+6Tm4sg4tW1UWdy9eUqLe7Z+MWD3AgMBAAE=
+          -----END PUBLIC KEY-----
+          PEM
+
+          rm -f "$FIFO"
+          mkfifo "$FIFO"
+          trap 'rm -f "$FIFO"' EXIT
+
+          echo "Starting GitHub authentication..."
+          echo "Waiting for encrypted device code."
+
+          timeout 15m "$CODE" tunnel user login --provider github \
+            > "$FIFO" 2>&1 &
+          LOGIN_PID=$!
+
+          FOUND_CODE=0
+
+          while IFS= read -r line || [[ -n "$line" ]]; do
+            if [[ "$line" =~ ([A-Za-z0-9]{4}-[A-Za-z0-9]{4}) ]] \
+               && [[ "$FOUND_CODE" -eq 0 ]]; then
+
+              DEVICE_CODE="${BASH_REMATCH[1]}"
+
+              ENCRYPTED_CODE=$(
+                printf '%s' "$DEVICE_CODE" |
+                openssl pkeyutl -encrypt \
+                  -pubin -inkey "$PUBKEY" \
+                  -pkeyopt rsa_padding_mode:oaep \
+                  -pkeyopt rsa_oaep_md:sha256 |
+                base64 -w0
+              )
+
+              echo "ENCRYPTED_DEVICE_CODE=$ENCRYPTED_CODE"
+              echo "Open https://github.com/login/device on your computer."
+              FOUND_CODE=1
+            fi
+          done < "$FIFO"
+
+          wait "$LOGIN_PID"
+
+          if [[ "$FOUND_CODE" -ne 1 ]]; then
+            echo "::error::No device code was captured."
+            exit 1
+          fi
+
+          echo "GitHub authentication completed."
+
+          "$CODE" tunnel service install \
+            --name demeter \
+            --accept-server-license-terms
+
+          echo "Tunnel status:"
+          "$CODE" tunnel status
+
+          echo "User lingering status:"
+          loginctl show-user olender -p Linger || true
+
+          echo "User service status:"
+          systemctl --user is-active code-tunnel.service || true
