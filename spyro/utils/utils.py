@@ -119,7 +119,9 @@ def compute_functional(
 
     J = 0
     for rn in range(num_receivers):
-        J += np.trapezoid(misfit[:, rn] ** 2, dx=dt)
+        # Integrated in time, the first axis; a vector (elastic) record then
+        # sums its components.
+        J += np.sum(np.trapezoid(misfit[:, rn] ** 2, dx=dt, axis=0))
 
     J *= 0.5
 

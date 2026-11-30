@@ -1,4 +1,5 @@
 from abc import abstractmethod, ABCMeta
+from collections.abc import Callable
 import warnings
 import firedrake as fire
 from spyro.mpi.spyro_mpi import SpyroEnsemble
@@ -143,12 +144,23 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         self.tensor_function_space1 = None
         self._forward_solution_receivers = None
         self._store_forward_time_steps = False
+        # Checkpointing of the UFL-derived adjoint, set by
+        # ``enable_checkpointing``: the schedule (or a factory of schedules)
+        # of the next forward, the manager the last forward left behind, the
+        # parent of its disk checkpoints and an observer of the first forward.
+        self.checkpoint_schedule = None
+        self.checkpoint_manager = None
+        self.checkpoint_scratch = None
+        self.checkpoint_observer = None
         self.forward_solution = None
         self.adjoint_solution = None
         self.adjoint_type = AdjointType.NONE
         # Controls of the UFL-derived implemented adjoint; ``None`` selects
         # every independent physical parameter.
         self.implemented_adjoint_control_parameters = None
+        # Dirichlet conditions of the forward step, also applied (homogeneous)
+        # by the UFL-derived adjoint.
+        self.bcs = []
         self.automated_adjoint = None
         self.functional_value = None
         self.misfit = None
@@ -195,6 +207,54 @@ class Wave(Model_parameters, metaclass=ABCMeta):
 
         self._physical_parameters = PhysicalParameters()
 
+    def enable_checkpointing(
+        self,
+        schedule: object,
+        scratch: str | None = None,
+        observer: Callable[[int, fire.Function], None] | None = None,
+    ) -> None:
+        """Checkpoint the forward for the UFL-derived adjoint's reverse sweep.
+
+        Instead of storing every forward state, the forward keeps the restart
+        pairs ``schedule`` asks for, and the reverse sweep of
+        :func:`~spyro.solvers.backward_time_integration.backward_wave_propagator`
+        recomputes the states in between. No tape is recorded: the
+        :class:`~spyro.solvers.checkpointing.CheckpointManager` the forward
+        leaves on :attr:`checkpoint_manager` replays the forward itself.
+
+        Parameters
+        ----------
+        schedule : checkpoint_schedules.CheckpointSchedule or callable or None
+            Schedule of the next forward, or a function of the number of time
+            steps returning one, which gives every propagation a fresh
+            schedule. A schedule is consumed by the forward it drives, so an
+            instance serves a single propagation. ``None`` stores every
+            forward state, as without checkpointing.
+        scratch : str, optional
+            Parent directory of the rank-local directory disk checkpoints are
+            written to. Defaults to the system's temporary directory.
+        observer : callable, optional
+            Called as ``observer(step, state)`` once per step of the first
+            forward. Replay never repeats this observation.
+
+        Returns
+        -------
+        None
+            The solver is configured in place. Any manager a previous forward
+            left is closed.
+
+        See Also
+        --------
+        spyro.solvers.checkpointing.checkpoint_schedule :
+            The schedule spyro builds from a number of snapshots.
+        """
+        if self.checkpoint_manager is not None:
+            self.checkpoint_manager.close()
+        self.checkpoint_schedule = schedule
+        self.checkpoint_manager = None
+        self.checkpoint_scratch = scratch
+        self.checkpoint_observer = observer
+
     def forward_solve(self):
         """Solve the forward problem.
 
@@ -210,7 +270,24 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         None
         """
         SpyroEnsemble.print("\nSolving Forward Problem")
+        self.prepare_forward_solve()
+        self.wave_propagator()
 
+    def prepare_forward_solve(self) -> None:
+        """Build what a forward solve propagates the shots with.
+
+        The function space, the material parameters and the solver operators,
+        from the current model; under the automated adjoint, the previous
+        recording is also dropped. :meth:`forward_solve` calls this once and
+        then propagates every shot of this ensemble member. A caller that
+        propagates the shots one at a time calls it once too, and then
+        ``wave_propagator(source_nums=...)`` for each propagation.
+
+        Returns
+        -------
+        None
+            The solver is rebuilt in place.
+        """
         if self.function_space is None:
             self.force_rebuild_function_space()
 
@@ -219,7 +296,6 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         if self.adjoint_type == AdjointType.AUTOMATED_ADJOINT:
             self.automated_adjoint.clear_tape()
         self.matrix_building()
-        self.wave_propagator()
 
     def force_rebuild_function_space(self):
         if self.mesh is None:
@@ -836,6 +912,9 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         stored. It is built at the start of each forward solve.
         """
         self.store_forward_time_steps = False
+        # A taped forward is checkpointed by the tape's own schedule, not by
+        # the replay the UFL-derived adjoint may have left configured.
+        self.enable_checkpointing(None)
         self.enable_compute_functional(
             mode=FunctionalEvaluationMode.PER_TIMESTEP
         )
@@ -943,7 +1022,7 @@ class Wave(Model_parameters, metaclass=ABCMeta):
 
         if forward_solution is not None:
             self.forward_solution = forward_solution
-        elif not self.forward_solution:
+        elif not self.forward_solution and self.checkpoint_manager is None:
             # Only re-run when ``self.forward_solution`` is empty — either it
             # was never run, or it ran before ``enable_implemented_adjoint()``
             # (so ``store_forward_time_steps`` was False and nothing was
