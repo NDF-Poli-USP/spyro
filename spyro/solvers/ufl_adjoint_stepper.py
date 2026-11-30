@@ -85,6 +85,10 @@ class UFLAdjointStepper:
             wave.solver_parameters,
             bcs=wave.bcs,
         )
+        # The source of the last step's adjoint.
+        self.no_misfit = fire.Cofunction(
+            wave.get_adjoint_receiver_source_space().dual()
+        )
         dx = fire.dx(**wave.quadrature_rule)
         self.dJ = {}
         self.updates = {}
@@ -124,11 +128,18 @@ class UFLAdjointStepper:
                 wave.forward_residual_states, (np1, current, previous)
             ):
                 assign_state(function, values)
-        misfit = wave.receivers.apply_receivers_as_source_vertex_only_mesh(
-            wave.misfit[n], wave.get_adjoint_receiver_source_space()
-        )
-        if n == 0 or n == self.nt - 1:
-            misfit.assign(0.5 * misfit)
+        # Misfit row ``n + 1`` samples the state the forward step ``n``
+        # computes, which this adjoint state pairs with; row 0 is the initial
+        # condition, and the last step's state is not sampled.
+        row = n + 1
+        if row < self.nt:
+            misfit = wave.receivers.apply_receivers_as_source_vertex_only_mesh(
+                wave.misfit[row], wave.get_adjoint_receiver_source_space()
+            )
+            if row == self.nt - 1:
+                misfit.assign(0.5 * misfit)
+        else:
+            misfit = self.no_misfit
         wave.set_adjoint_source(misfit)
         self.adjoint_solver.solve()
         if self.callback is not None:

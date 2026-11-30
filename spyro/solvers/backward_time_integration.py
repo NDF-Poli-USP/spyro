@@ -2,6 +2,7 @@ from collections.abc import Callable
 from functools import partial
 
 import firedrake as fire
+import numpy as np
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 from . import helpers
 from .wave import Wave
@@ -115,19 +116,25 @@ def backward_wave_propagator(
         return stepper.finish()
 
     wave.reset_adjoint_state()
+    if wave.point_source_in_form:
+        # The adjoint source is injected through ``rhs_no_pml_source``; the
+        # forward point source must not contribute.
+        wave.sources.time_function.assign(0.0)
     mask_available = wave.gradient_mask_available
     if dt is not None:
         wave.dt = dt
 
     dt = wave.dt
     t = wave.current_time
-    if t != wave.final_time:
+    # The time loop ends at `step * dt`, which can differ from final_time by
+    # rounding only, so compare within a fraction of a timestep.
+    if not np.isclose(t, wave.final_time, rtol=0.0, atol=1e-9 * dt):
         SpyroEnsemble.print(
             f"Current time of {t}, different than final_time of "
             f"{wave.final_time}. Setting final_time to current time "
             f"in backwards propagation."
         )
-    nt = int(t / dt) + 1
+    nt = round(t / dt) + 1
 
     # The forward wavefield is stored only every ``gradient_sampling_frequency``
     # steps, so consecutive stored samples are ``sample_dt = freq * dt`` apart in
@@ -207,19 +214,30 @@ def backward_wave_propagator(
 
     forward_solution = wave.forward_solution
     receivers = wave.receivers
+    # The source of the last step's adjoint, which pairs with a state no
+    # receiver samples.
+    no_misfit = fire.Cofunction(receiver_source_space.dual())
 
     for step in range(nt - 1, -1, -1):
-        if use_ufl_differentiation or wave.use_vertex_only_mesh:
-            misfit_form = receivers.apply_receivers_as_source_vertex_only_mesh(
-                wave.misfit[step], receiver_source_space,
-            )
+        # Misfit row `k` is sampled from the forward solution at `k * dt`, which
+        # the forward solve of step `k - 1` computes. The adjoint state solved
+        # here pairs with that solve, so it takes row `step + 1`. Row 0 is the
+        # initial condition, which does not depend on the model.
+        misfit_row = step + 1
+        if misfit_row < nt:
+            if use_ufl_differentiation or wave.use_vertex_only_mesh:
+                misfit_form = receivers.apply_receivers_as_source_vertex_only_mesh(
+                    wave.misfit[misfit_row], receiver_source_space,
+                )
+            else:
+                rhs_forcing.assign(0.0)
+                misfit_form = receivers.apply_receivers_as_source(
+                    rhs_forcing, wave.misfit, misfit_row,
+                )
+            if misfit_row == nt - 1:
+                misfit_form.assign(0.5 * misfit_form)
         else:
-            rhs_forcing.assign(0.0)
-            misfit_form = receivers.apply_receivers_as_source(
-                rhs_forcing, wave.misfit, step,
-            )
-        if step == 0 or step == nt - 1:
-            misfit_form.assign(0.5 * misfit_form)
+            misfit_form = no_misfit
         if use_ufl_differentiation:
             wave.set_adjoint_source(misfit_form)
         else:

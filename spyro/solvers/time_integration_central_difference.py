@@ -34,14 +34,14 @@ def _propagate_forward_central_difference(wave, source_ids):
 
     adjoint_type = wave.adjoint_type
 
-    wave.field_logger.start_logging(source_ids)
+    wave.simulation_logger.start_logging(source_ids)
     wave.comm.comm.barrier()
 
     functional_mode = wave.functional_evaluation_mode
     compute_functional = functional_mode is not None
 
     t = wave.current_time
-    nt = int(wave.final_time / wave.dt) + 1  # number of timesteps
+    nt = wave.number_of_timesteps
     usol = None
     store_mixed_forward_state = False
     # A checkpoint schedule replaces the stored wavefield: the reverse sweep
@@ -62,28 +62,18 @@ def _propagate_forward_central_difference(wave, source_ids):
         # instability check below) no longer has to first allocate the whole
         # nt-step wavefield, which for fine meshes/small dt is many GB.
         usol = []
-    source_cof = None
     interpolate_receivers = None
-    master_source_W = None
-    if wave.sources is not None and wave.use_vertex_only_mesh:
-        # source_cof is a cofunction that represents a point source,
-        # being one at a point and zero elsewhere.
-        source_cof = wave.sources.source_cofunction()
-
+    if wave.use_vertex_only_mesh:
         if wave.abc_type == AbsorbingBCsType.PML:
             pressure_expr = fire.split(wave.X_n)[0]
         else:
             pressure_expr = wave.u_n
         interpolate_receivers = wave.receivers.receiver_interpolator(
             pressure_expr)
-        if (
-            wave.abc_type == AbsorbingBCsType.PML
-            and wave.source_function is not None
-        ):
-            master_source_W = fire.Cofunction(
-                wave.source_function.function_space()
-            )
-            master_source_W.sub(0).assign(source_cof)
+    if wave.point_source_in_form:
+        # Only the time function of the source changes from one step to the
+        # next, so the tape records a scalar per step for it.
+        wave.sources.update_spatial_function(wave.solver_parameters)
 
     usol_recv = []
     receiver_array = None
@@ -103,9 +93,7 @@ def _propagate_forward_central_difference(wave, source_ids):
         # fresh one, sized by this loop's ``nt``.
         wave.automated_adjoint.start_recording(total_steps=nt)
 
-    stepper = CentralDifferenceStep(
-        wave, nt, rhs_forcing, source_cof, master_source_W
-    )
+    stepper = CentralDifferenceStep(wave, nt, rhs_forcing)
     if wave.checkpoint_schedule is not None:
         if adjoint_type is AdjointType.AUTOMATED_ADJOINT:
             raise ValueError(
@@ -129,10 +117,9 @@ def _propagate_forward_central_difference(wave, source_ids):
         steps = range(nt)
 
     for step in steps:
-        stepper.advance(step)
-        if wave.checkpoint_observer is not None:
-            wave.checkpoint_observer(step, wave.get_function())
-
+        # Sample the receivers before the solve, while the current state still
+        # holds the solution at `step * dt`, so that row `step` of the record
+        # matches `wave.time_vector[step]`.
         if wave.use_vertex_only_mesh:
             if receiver_buffer is None:
                 receiver_buffer = fire.assemble(interpolate_receivers)
@@ -145,6 +132,10 @@ def _propagate_forward_central_difference(wave, source_ids):
                 usol_recv.append(receiver_buffer.copy(deepcopy=True))
         else:
             usol_recv.append(wave.get_forward_solution_receivers())
+
+        stepper.advance(step)
+        if wave.checkpoint_observer is not None:
+            wave.checkpoint_observer(step, wave.get_function())
 
         if store_states and step % wave.gradient_sampling_frequency == 0:
             if store_mixed_forward_state:
@@ -165,7 +156,7 @@ def _propagate_forward_central_difference(wave, source_ids):
                 fire.norm(wave.get_function()) < 1
             ), "Numerical instability. Try reducing dt or building the " \
                "mesh differently"
-            wave.field_logger.log(t)
+            wave.simulation_logger.log(t)
             helpers.display_progress(wave.comm, t)
 
         if functional_mode is FunctionalEvaluationMode.PER_TIMESTEP:
@@ -238,7 +229,7 @@ def _propagate_forward_central_difference(wave, source_ids):
     else:
         wave.functional_value = None
 
-    wave.field_logger.stop_logging()
+    wave.simulation_logger.stop_logging()
 
 
 def _windowed(wave, misfit_step, step):
@@ -286,11 +277,7 @@ class CentralDifferenceStep:
     nsteps : int
         Number of advances.
     rhs_forcing : firedrake.Cofunction or None
-        Point-source workspace for the legacy source path.
-    source_cof : firedrake.Cofunction or None
-        Vertex-only-mesh source cofunction.
-    master_source : firedrake.Cofunction or None
-        Mixed-space source for PML.
+        Point-source workspace for sources not in the variational form.
 
     Raises
     ------
@@ -304,19 +291,11 @@ class CentralDifferenceStep:
         wave: object,
         nsteps: int,
         rhs_forcing: fire.Cofunction | None,
-        source_cof: fire.Cofunction | None,
-        master_source: fire.Cofunction | None,
     ) -> None:
         self.wave = wave
         self.nsteps = nsteps
         self.initial_time = wave.current_time
         self.rhs_forcing = rhs_forcing
-        self.source_cof = source_cof
-        self.master_source = master_source
-        # Reused accumulator for the point-source cofunction, so the
-        # per-timestep source assembly writes into an existing tensor instead
-        # of allocating a fresh Cofunction on every step.
-        self.source_buffer = None
         self.initial_next_state = None
         if wave.checkpoint_schedule is not None:
             # The solver may solve for a correction around the value its
@@ -388,30 +367,12 @@ class CentralDifferenceStep:
         # The time the original loop hands the source at step ``n``.
         t = self.initial_time if n == 0 else (n - 1) * float(wave.dt)
         wave.update_source_expression(t)
-        if wave.sources is not None:
-            if wave.use_vertex_only_mesh:
-                if self.master_source is not None:
-                    wave.source_function.assign(
-                        wave.sources.wavelet[n] * self.master_source
-                    )
-                else:
-                    if self.source_buffer is None:
-                        # A tensor of its own: with a weight of exactly one,
-                        # UFL reduces the product to the source cofunction
-                        # and ``assemble`` hands that very object back, which
-                        # every later step would then scale in place.
-                        self.source_buffer = fire.Cofunction(
-                            self.source_cof.function_space()
-                        )
-                    fire.assemble(
-                        wave.sources.wavelet[n] * self.source_cof,
-                        tensor=self.source_buffer,
-                    )
-                    wave.rhs_no_pml_source().assign(self.source_buffer)
-            else:
-                wave.rhs_no_pml_source().assign(
-                    wave.sources.apply_source(self.rhs_forcing, n)
-                )
+        if wave.point_source_in_form:
+            wave.sources.update_time_function(n)
+        elif wave.sources is not None:
+            wave.rhs_no_pml_source().assign(
+                wave.sources.apply_source(self.rhs_forcing, n)
+            )
         wave.solver.solve()
         # The time step has to close right after the solve: closing it after
         # the state rotation below makes the solve output look disposable,
