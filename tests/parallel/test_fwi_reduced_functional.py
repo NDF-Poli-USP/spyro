@@ -19,9 +19,12 @@ The serial reference is the sum of the single shots, each run alone on every
 rank. Elastic shots cannot yet run one after the other on one member (the
 serial-shot propagator resets them with ``reset_pressure``, which only the
 acoustic solver has), so the serial shots are compared for an acoustic medium
-only. The sources are kept off the element edges: there, a point source split
-between three spatial partitions is injected wrongly by the point-source code
-of this base, whatever the adjoint.
+only. On three spatial ranks the point-source code of this base injects a
+source wrongly when the partition splits the cells around it, whatever the
+adjoint (one shot run alone gives the ensemble member's value on one and on
+two ranks, and another on three). The three-member ensemble is therefore
+compared with the automated adjoint on the same ensemble, where every member
+runs on a single rank, and not with a three-rank serial run.
 """
 
 import firedrake as fire
@@ -106,7 +109,7 @@ def run_in_shared_tmp_path(tmp_path: object, monkeypatch: object) -> object:
     ALIVE.clear()
 
 
-def check_ensemble(elastic: bool, settings: dict) -> None:
+def check_ensemble(elastic: bool, settings: dict, serial: bool = True) -> None:
     """Compare the ensemble's functional with the serial shots and the tape.
 
     Parameters
@@ -115,6 +118,8 @@ def check_ensemble(elastic: bool, settings: dict) -> None:
         Isotropic elastic rather than acoustic.
     settings : dict
         Settings of the UFL-derived adjoint on the ensemble.
+    serial : bool, optional
+        Whether to compare with the shots run on every rank as well.
     """
     shots = sources(fire.COMM_WORLD.size)
     ensemble = build_inversion(elastic, sources=shots)
@@ -122,6 +127,14 @@ def check_ensemble(elastic: bool, settings: dict) -> None:
     assert ensemble.comm.comm.size == 1
     functional = ensemble.reduced_functional(adjoint_type=UFL, **settings)
     value, slope = functional.value, directional_derivative(functional)
+
+    tape = build_inversion(elastic, sources=shots).reduced_functional(
+        adjoint_type=AUTOMATED
+    )
+    assert value == pytest.approx(tape.value, rel=1e-12)
+    assert slope == pytest.approx(directional_derivative(tape), rel=1e-10)
+    if not serial:
+        return
 
     reference_value = 0.0
     reference_slope = 0.0
@@ -139,12 +152,6 @@ def check_ensemble(elastic: bool, settings: dict) -> None:
         reference = serial.reduced_functional(adjoint_type=UFL)
         assert value == pytest.approx(reference.value, rel=1e-12)
         assert slope == pytest.approx(directional_derivative(reference), rel=1e-10)
-
-    tape = build_inversion(elastic, sources=shots).reduced_functional(
-        adjoint_type=AUTOMATED
-    )
-    assert value == pytest.approx(tape.value, rel=1e-12)
-    assert slope == pytest.approx(directional_derivative(tape), rel=1e-10)
 
 
 @pytest.mark.parallel(2)
@@ -174,8 +181,8 @@ def test_two_members_match_serial_shots(elastic: bool, settings: dict) -> None:
     [{}, {"checkpointing": True, "snapshots": 5, "storage": "DISK"}],
     ids=["stored", "disk5"],
 )
-def test_three_members_match_serial_shots(elastic: bool, settings: dict) -> None:
-    """Three members, one shot each, sum to the serial shots and the tape.
+def test_three_members_match_the_tape(elastic: bool, settings: dict) -> None:
+    """Three members, one shot each, sum to the tape on the same ensemble.
 
     Parameters
     ----------
@@ -184,7 +191,7 @@ def test_three_members_match_serial_shots(elastic: bool, settings: dict) -> None
     settings : dict
         Settings of the UFL-derived adjoint.
     """
-    check_ensemble(elastic, settings)
+    check_ensemble(elastic, settings, serial=False)
 
 
 def check_run_fwi(elastic: bool) -> None:
