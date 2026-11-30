@@ -49,7 +49,8 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
-        && pip3 install pydantic
+        && pip3 install pydantic \
+        && pip3 install "femwavemesh @ git+https://github.com/Ig-dolci/femwavemesh.git@5c9aff0179f77d1a5b7bb986555e89fac9193bc8"
 
     - name: Clear all firedrake-related caches
       run: |
@@ -112,7 +113,8 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
-        && pip3 install pydantic
+        && pip3 install pydantic \
+        && pip3 install "femwavemesh @ git+https://github.com/Ig-dolci/femwavemesh.git@5c9aff0179f77d1a5b7bb986555e89fac9193bc8"
 
     - name: Clear all firedrake-related caches
       run: |
@@ -207,7 +209,8 @@ jobs:
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
         && pip3 install gmsh \
-        && pip3 install pydantic
+        && pip3 install pydantic \
+        && pip3 install "femwavemesh @ git+https://github.com/Ig-dolci/femwavemesh.git@5c9aff0179f77d1a5b7bb986555e89fac9193bc8"
 
     - name: Clear all firedrake-related caches
       run: |

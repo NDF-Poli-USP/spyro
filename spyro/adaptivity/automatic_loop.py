@@ -9,7 +9,9 @@ in how the next mesh is chosen:
     \\sqrt{N_{k+1}/N_k}`;
 ``gradient``
     redistributes the budget by the smoothed squared velocity gradient,
-    zero in the absorbing pad;
+    zero in the absorbing pad (with several velocities, as for the elastic
+    wave, the sum of the squared relative gradients
+    :math:`|\\nabla v|/v` of each);
 ``adjoint``
     redistributes the budget by the adjoint indicator of the pilot
     (:mod:`spyro.adaptivity.pilot`), each shot normalised and weighted by its
@@ -51,13 +53,22 @@ from typing import TypeVar
 import numpy as np
 import firedrake as fire
 from mpi4py import MPI
+from femwavemesh import (
+    AdaptiveSizeField,
+    RectangularDomain,
+    VelocityGrid,
+    count_kmv_dofs,
+    cpw_size,
+    dof_calibration,
+    fit_to_budget,
+    generate_mesh,
+    local_mesh_size,
+    read_triangulation,
+    size_perturbation,
+)
 
-from .mesh_generation import (RectangularDomain, count_kmv_dofs,
-                              generate_mesh, local_mesh_size,
-                              read_triangulation)
 from .pilot import PilotResult, TwoLevelPilot
-from .size_fields import (AdaptiveSizeField, VelocityGrid, adjoint_density,
-                          gradient_density)
+from .size_fields import adjoint_density, gradient_density
 
 
 T = TypeVar("T")
@@ -116,7 +127,14 @@ class LoopParameters:
     dof_tolerance : float, optional
         Relative tolerance of the budget of an adaptive mesh. Default ``0.02``.
     seed : int, optional
-        gmsh seed of the meshes. Default ``0``.
+        Mesh replica. Seed 0 uses the size fields as they are; a seed
+        :math:`s > 0` multiplies every size field by the smooth random factor
+        of :func:`femwavemesh.size_perturbation`, the same
+        for every strategy, and is also gmsh's random seed. Default ``0``.
+    size_perturbation : float, optional
+        Standard deviation of that factor. Default ``0.03``.
+    perturbation_correlation : float, optional
+        Correlation length of that factor (km). Default ``0.1``.
     """
 
     tolerance: float
@@ -137,6 +155,8 @@ class LoopParameters:
     cmax_ratio: float = 1.25
     dof_tolerance: float = 0.02
     seed: int = 0
+    size_perturbation: float = 0.03
+    perturbation_correlation: float = 0.1
 
 
 class AutomaticMeshAdaptation:
@@ -149,7 +169,9 @@ class AutomaticMeshAdaptation:
     pilot : TwoLevelPilot
         Pilot used to estimate the error (and, for ``adjoint``, the indicator).
     velocity : VelocityGrid
-        Velocity model used to design the meshes.
+        Velocity that sets the wavelength of the meshes (CPW and the floor of
+        the adaptive sizes): :math:`v_p` for the acoustic wave, :math:`v_s`
+        for the elastic one.
     domain : RectangularDomain
         Padded domain.
     frequency : float
@@ -165,6 +187,13 @@ class AutomaticMeshAdaptation:
     comm : mpi4py.MPI.Comm, optional
         Communicator of the pilots; meshes are built and the report written on
         its rank 0. Default ``firedrake.COMM_WORLD``.
+    components : int, optional
+        Components of the field (1 acoustic, the dimension for elastic),
+        multiplying the degrees of freedom of the scalar space. Default ``1``.
+    gradient_velocities : sequence of VelocityGrid, optional
+        Velocities of the ``gradient`` strategy when there are several (the
+        elastic :math:`v_p` and :math:`v_s`). Empty (the default) uses
+        ``velocity`` alone, with the absolute gradient.
     """
 
     def __init__(self, strategy: AdaptationStrategy | str, pilot: TwoLevelPilot,
@@ -172,7 +201,8 @@ class AutomaticMeshAdaptation:
                  frequency: float, degree: int, output_dir: str | Path,
                  parameters: LoopParameters,
                  conforming_depths: Sequence[float] = (),
-                 comm: MPI.Comm | None = None) -> None:
+                 comm: MPI.Comm | None = None, components: int = 1,
+                 gradient_velocities: Sequence[VelocityGrid] = ()) -> None:
         self.strategy = AdaptationStrategy(strategy)
         self.pilot = pilot
         self.velocity = velocity
@@ -188,6 +218,11 @@ class AutomaticMeshAdaptation:
         self.z, self.x = domain.grid(parameters.grid_spacing)
         Z, X = np.meshgrid(self.z, self.x, indexing="ij")
         self.grid_velocity = velocity(Z, X)
+        self.size_factor = size_perturbation(
+            Z.shape, parameters.grid_spacing, parameters.seed,
+            parameters.size_perturbation, parameters.perturbation_correlation)
+        self.components = int(components)
+        self.grid_gradient_velocities = [v(Z, X) for v in gradient_velocities]
         self.interior = domain.in_interior(Z, X)
         self.report = {
             "strategy": self.strategy.value,
@@ -228,10 +263,10 @@ class AutomaticMeshAdaptation:
         Returns
         -------
         int
-            Dimension of the scalar KMV space.
+            Dimension of the KMV space of the field (scalar or vector).
         """
         _, triangles = read_triangulation(path)
-        return count_kmv_dofs(triangles, self.degree)
+        return self.components * count_kmv_dofs(triangles, self.degree)
 
     def cpw_mesh(self, cpw: float) -> tuple[Path, int]:
         """Build (or reuse) a uniform-CPW mesh.
@@ -239,7 +274,8 @@ class AutomaticMeshAdaptation:
         Parameters
         ----------
         cpw : float
-            Cells per wavelength, :math:`h = v_p/(C f)`.
+            Cells per wavelength, :math:`h = v/(C f)` with :math:`v` the
+            sizing velocity.
 
         Returns
         -------
@@ -259,10 +295,22 @@ class AutomaticMeshAdaptation:
             """
             if not path.exists():
                 spacing = self.parameters.grid_spacing
-                size = VelocityGrid(self.grid_velocity / (cpw * self.frequency),
-                                    self.z[0], self.x[0], spacing, spacing)
-                generate_mesh(path, self.domain, size, self.conforming_depths,
-                              seed=self.parameters.seed)
+                size = VelocityGrid(
+                    cpw_size(
+                        self.grid_velocity * self.size_factor, cpw, self.frequency
+                    ),
+                    self.z[0],
+                    self.x[0],
+                    spacing,
+                    spacing,
+                )
+                generate_mesh(
+                    path,
+                    self.domain,
+                    size,
+                    self.conforming_depths,
+                    seed=self.parameters.seed,
+                )
             return path, self._dofs(path)
 
         return self._on_root(build)
@@ -306,19 +354,37 @@ class AutomaticMeshAdaptation:
             field.set_floor(self.grid_velocity, self.frequency, equivalent_cpw,
                             p.cmax_ratio)
             # DOFs per unit of sum(h^-2) area, measured on the current mesh.
-            calibration = (count_kmv_dofs(triangles, self.degree)
-                           / float((current_size ** -2).sum() * p.grid_spacing**2))
-            scale = field.scale_for(target / calibration)
-            dofs = 0
-            for _ in range(6):
-                field.set_scale(scale)
-                generate_mesh(path, self.domain, field.grid, self.conforming_depths,
-                              seed=p.seed)
-                dofs = self._dofs(path)
-                if abs(dofs / target - 1.0) <= p.dof_tolerance:
-                    break
-                scale *= math.sqrt(dofs / target)
-            return path, dofs
+            calibration = dof_calibration(
+                self.components * count_kmv_dofs(triangles, self.degree),
+                current_size,
+                p.grid_spacing,
+            )
+
+            def mesh(law: AdaptiveSizeField) -> int:
+                """Generate the mesh of the law and count its DOFs.
+
+                Parameters
+                ----------
+                law : femwavemesh.AdaptiveSizeField
+                    The law at the scale being tried.
+
+                Returns
+                -------
+                int
+                    Degrees of freedom of the mesh.
+                """
+                generate_mesh(
+                    path,
+                    self.domain,
+                    law.grid.scaled(self.size_factor),
+                    self.conforming_depths,
+                    seed=p.seed,
+                )
+                return self._dofs(path)
+
+            return path, fit_to_budget(
+                field, target, calibration, mesh, p.dof_tolerance
+            )
 
         return self._on_root(build)
 
@@ -471,6 +537,11 @@ class AutomaticMeshAdaptation:
                         np.array([result.trace_errors[s] ** 2
                                   for s in sorted(result.trace_errors)]),
                         self.z, self.x, self.smoothing))
+                elif self.grid_gradient_velocities:
+                    # Relative gradients, so that each velocity weighs alike.
+                    density = sum(gradient_density(np.log(v), p.grid_spacing,
+                                                   self.smoothing, self.interior)
+                                  for v in self.grid_gradient_velocities)
                 else:
                     density = gradient_density(self.grid_velocity, p.grid_spacing,
                                                self.smoothing, self.interior)

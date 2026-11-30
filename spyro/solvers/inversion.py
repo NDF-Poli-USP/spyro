@@ -2270,7 +2270,25 @@ class FullWaveformInversion:
             stage_start_state = state.copy()
             offset = done
 
-            def record(iteration, functional_value, active_values):
+            def record(
+                iteration: int,
+                functional_value: float,
+                active_values: list,
+                gradient_norm: float,
+            ) -> None:
+                """Log a stage's iterate with the controls it holds fixed.
+
+                Parameters
+                ----------
+                iteration : int
+                    Iteration of the stage's TAO solve.
+                functional_value : float
+                    The objective value there.
+                active_values : list of firedrake.Function
+                    The stage's active controls at that iterate.
+                gradient_norm : float
+                    TAO's norm of the projected gradient there; not used.
+                """
                 nonlocal done
                 done = offset + iteration
                 complete = stage_start_state.copy()
@@ -2366,7 +2384,13 @@ class FullWaveformInversion:
             raise ValueError("stages is empty; give at least one stage.")
         return normalized
 
-    def _record_iterate(self, iteration, functional, controls):
+    def _record_iterate(
+        self,
+        iteration: int,
+        functional: float,
+        controls: list,
+        gradient_norm: float | None = None,
+    ) -> None:
         """Log one iterate the optimizer settled on.
 
         The optimizer drives the reduced functional itself, so the
@@ -2387,6 +2411,10 @@ class FullWaveformInversion:
             The objective value there.
         controls : list of firedrake.Function
             The controls at that iterate, one per control.
+        gradient_norm : float, optional
+            TAO's norm of the projected gradient there, as
+            :func:`~spyro.tools.optimization.minimize_with_tao` reports it;
+            not used.
 
         Returns
         -------

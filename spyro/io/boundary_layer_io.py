@@ -71,7 +71,11 @@ class Read_boundary_layer:
         (on the bottom and both sides) is damped with
         :math:`\\gamma = \\gamma_{\\max} (d/L)^2`,
         :math:`\\gamma_{\\max} = 3 v_{\\max} \\ln(1/R) / (2L)`, where ``d`` is the
-        distance into the layer. ``None`` (the default) adds no damping.
+        distance into the layer. :math:`v_{\\max}` is the largest velocity of
+        the model, or the optional ``"reference_velocity"`` of the dictionary,
+        which keeps the layer the same for every model (an inversion
+        differentiates the forms, not this maximum). ``None`` (the default)
+        adds no damping.
     """
 
     def __init__(self):
@@ -128,7 +132,16 @@ class Read_boundary_layer:
                     "damping_layer needs a positive 'pad_length' and a "
                     "'reflection' between 0 and 1."
                 )
-            self.damping_layer = {"pad_length": pad, "reflection": reflection}
+            reference = self.damping_layer.get("reference_velocity")
+            if reference is not None and not float(reference) > 0.0:
+                raise ValueError(
+                    "damping_layer's 'reference_velocity' must be positive."
+                )
+            self.damping_layer = {
+                "pad_length": pad,
+                "reflection": reflection,
+                "reference_velocity": None if reference is None else float(reference),
+            }
 
     @property
     def abc_boundary_layer_shape(self):

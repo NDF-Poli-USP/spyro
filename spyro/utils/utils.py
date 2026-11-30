@@ -72,7 +72,8 @@ def compute_functional(
         - dt : float
             Time step size.
     misfit : numpy.ndarray
-        Misfit array of shape (n_time_steps, n_receivers) containing
+        Misfit array of shape (n_time_steps, n_receivers), with a trailing
+        component axis for a vector (elastic) record, containing
         the difference between observed and real (or synthetic) data.
     evaluation_mode : FunctionalEvaluationMode, optional
         The mode in which to evaluate the functional. Default is
@@ -119,8 +120,7 @@ def compute_functional(
 
     J = 0
     for rn in range(num_receivers):
-        # Integrated in time, the first axis; a vector (elastic) record then
-        # sums its components.
+        # Integrate in time (axis 0); a vector record adds its components.
         J += np.sum(np.trapezoid(misfit[:, rn] ** 2, dx=dt, axis=0))
 
     J *= 0.5

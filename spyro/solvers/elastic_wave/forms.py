@@ -20,6 +20,7 @@ from firedrake import (
 )
 
 from .local_abc import local_abc_form
+from ..damping_layer import damping_profile
 
 
 def build_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
@@ -68,7 +69,14 @@ def build_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
 
     F_t = local_abc_form(wave)
 
-    return F_m + F_k - F_s - F_t
+    # Quadratic damping layer in the pad, dissipative like the mass-weighted
+    # first-order term of the acoustic solver.
+    F_d = 0
+    if wave.damping_layer is not None:
+        gamma = damping_profile(wave)
+        F_d = rho * gamma * dot(u_n - u_nm1, v_test) / dt * dx(**quad_rule)
+
+    return F_m + F_k + F_d - F_s - F_t
 
 
 def isotropic_elastic_without_pml(wave):

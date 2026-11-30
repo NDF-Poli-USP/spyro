@@ -1,10 +1,13 @@
 """Receivers class for evaluating efficiently point data."""
 
+from functools import cached_property
+
 from firedrake import *  # noqa: F403
 from spyro.receivers.dirac_delta_projector import Delta_projector
 from ..domains.space import create_function_space
 from ..utils.typing import WaveType
 import numpy as np
+from scipy import sparse
 from ..version_control import is_firedrake_new
 
 if is_firedrake_new() is False:
@@ -82,6 +85,8 @@ class Receivers(Delta_projector):
         # Input-order index of each receiver this rank owns in the
         # vertex-only mesh; set by receiver_interpolator.
         self.vom_input_indices = None
+        # Injection matrices of array misfits, by target space and shape.
+        self._injection_matrices = {}
         if not self.automatic_adjoint:
             self.build_maps()
 
@@ -134,6 +139,20 @@ class Receivers(Delta_projector):
         else:
             raise ValueError("Invalid wave type")
 
+    @cached_property
+    def _misfit_spaces(self):
+        """Receiver spaces of an array misfit, built once.
+
+        Returns
+        -------
+        tuple of firedrake.FunctionSpace
+            The space in input order, where the array is written, and the
+            space on the vertex-only mesh, where it is injected.
+        """
+        receiver_mesh = VertexOnlyMesh(self.mesh, self.point_locations)
+        return (self._receiver_function_space(receiver_mesh.input_ordering),
+                self._receiver_function_space(receiver_mesh))
+
     def apply_receivers_as_source_vertex_only_mesh(self, misfit_form, target_space):
         """Return receiver misfit injection as a VOM-built cofunction.
 
@@ -172,17 +191,54 @@ class Receivers(Delta_projector):
                     "misfit_form must be a Firedrake Function or array-like "
                     "receiver data."
                 ) from exc
-            receiver_mesh = VertexOnlyMesh(self.mesh, self.point_locations)
-            receiver_values = np.asarray(misfit_form)
-            V_r_input = self._receiver_function_space(
-                receiver_mesh.input_ordering
+            # The injection is linear in the receiver values: its matrix is
+            # built once and applied to the array of each time step.
+            values = np.asarray(misfit_form, dtype=float)
+            source = Cofunction(target_space.dual())
+            matrix = self._injection_matrix(target_space, values.shape)
+            source.dat.data_wo[:] = (matrix @ values.ravel()).reshape(
+                source.dat.data_ro.shape
             )
-            value_input = Function(V_r_input, val=receiver_values)
-            V_r = self._receiver_function_space(receiver_mesh)
-            value = interpolate(value_input, V_r)
+            return source
         return Cofunction(target_space.dual()).interpolate(
             assemble(inner(value, TestFunction(V_r)) * dx(domain=V_r.mesh())),
         )
+
+    def _injection_matrix(self, target_space, shape):
+        """Matrix of the injection of an array misfit, built once per space.
+
+        Parameters
+        ----------
+        target_space : firedrake.functionspaceimpl.WithGeometry
+            Finite element space where the adjoint source is injected.
+        shape : tuple of int
+            Shape of the receiver values of one time step, in input order.
+
+        Returns
+        -------
+        scipy.sparse.csr_matrix
+            Maps the flattened receiver values to the flattened entries of
+            the source cofunction that this rank owns.
+        """
+        key = (target_space, tuple(shape))
+        if key not in self._injection_matrices:
+            V_r_input, V_r = self._misfit_spaces
+            columns = []
+            for entry in range(int(np.prod(shape))):
+                unit = np.zeros(shape)
+                unit.flat[entry] = 1.0
+                # The input ordering holds every receiver on rank 0 and none
+                # on the other ranks, so each rank writes only what it owns.
+                value_input = Function(V_r_input)
+                local = value_input.dat.data_wo
+                local[:] = unit[: local.shape[0]]
+                value = interpolate(value_input, V_r)
+                column = Cofunction(target_space.dual()).interpolate(
+                    assemble(inner(value, TestFunction(V_r)) * dx(domain=V_r.mesh()))
+                )
+                columns.append(sparse.csr_matrix(column.dat.data_ro.reshape(-1, 1)))
+            self._injection_matrices[key] = sparse.hstack(columns).tocsr()
+        return self._injection_matrices[key]
 
     def receiver_interpolator(
         self,

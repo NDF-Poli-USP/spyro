@@ -17,6 +17,17 @@ The velocity is read from an ``.npz`` file with ``vp`` (km/s, indexed
 ``[ix, idepth]``), ``x_origin`` and ``h`` (km), as written by the calibration
 study. Values outside the file are extended from its edges.
 
+Elastic case (``--wave elastic``): spyro's isotropic elastic solver, with
+:math:`v_p` and :math:`v_s` as the material parameters (density fixed), on
+a land window without the water layer. The ``.npz`` then also holds ``vs``
+(km/s) and ``rho`` (g/cm^3), its depth axis starts at the sea floor, now the
+traction-free top, and ``z_top_km`` gives the depth of that top in
+Marmousi2. The sources are vertical point forces, the traces are both
+displacement components and the error uses the full traces. The bottom and
+sides carry spyro's local elastic condition (``--abc``, Stacey by default);
+the meshes are sized by :math:`v_s` and the gradient strategy uses the
+relative gradients of :math:`v_p` and :math:`v_s`.
+
 Usage::
 
     mpiexec -n 4 python marmousi_automatic_loop.py --model marmousi_window.npz \\
@@ -48,8 +59,10 @@ from typing import Callable
 
 import numpy as np
 
+from femwavemesh import RectangularDomain, VelocityGrid
+
 from spyro.mpi.spyro_mpi import SpyroEnsemble
-from spyro.adaptivity import (RectangularDomain, TwoLevelPilot, VelocityGrid)
+from spyro.adaptivity import TwoLevelPilot
 from spyro.adaptivity.automatic_loop import (AutomaticMeshAdaptation,
                                              LoopParameters)
 
@@ -65,28 +78,64 @@ def add_problem_arguments(parser: argparse.ArgumentParser) -> None:
         Parser that receives the options.
     """
     parser.add_argument("--model", required=True, help="velocity window (.npz)")
+    parser.add_argument("--wave", choices=["acoustic", "elastic"], default="acoustic")
+    parser.add_argument("--abc", choices=["Stacey", "CE_A1", "none"], default="Stacey",
+                        help="local absorbing condition of the elastic wave on the "
+                             "bottom and sides; 'none' leaves them traction free, "
+                             "so the damping layer alone absorbs (needs "
+                             "--damping-reflection)")
     parser.add_argument("--frequency", type=float, default=7.0, help="Hz")
     parser.add_argument("--final-time", type=float, default=2.0, help="s")
     parser.add_argument("--degree", type=int, default=4, help="KMV degree")
     parser.add_argument("--pad", type=float, default=0.3, help="km")
     parser.add_argument("--x-range", type=float, nargs=2, default=(9.0, 11.0))
-    parser.add_argument("--depth", type=float, default=1.6, help="km, below z = 0")
-    parser.add_argument("--conforming-depths", type=float, nargs="*",
-                        default=[-0.45125], help="horizontal interfaces (z, km)")
+    parser.add_argument("--depth", type=float, default=None,
+                        help="km, below the top; default 1.6 km below the sea "
+                             "surface (acoustic) or the sea floor (elastic)")
+    parser.add_argument("--conforming-depths", type=float, nargs="*", default=None,
+                        help="horizontal interfaces (z, km); default the sea floor "
+                             "(acoustic) or none (elastic)")
     parser.add_argument("--water-depth", type=float, default=0.46,
-                        help="km, for the post-sea-floor window")
+                        help="km, for the post-sea-floor window (acoustic)")
     parser.add_argument("--window-delay", type=float, default=0.12,
-                        help="s after the sea-floor reflection; negative for full traces")
+                        help="s after the sea-floor reflection; negative for full "
+                             "traces (acoustic; the elastic error uses full traces)")
     parser.add_argument("--dt-fraction", type=float, default=0.5)
     parser.add_argument("--accumulate-every", type=int, default=1)
-    parser.add_argument("--no-progress-bar", action="store_true",
-                        help="hide the progress bar of the adjoint propagations")
-    parser.add_argument("--damping-reflection", type=float, default=None,
-                        help="add a quadratic damping layer of the pad's thickness "
-                             "with this theoretical reflection (e.g. 1e-3, as in the "
-                             "calibration study); default none")
-    parser.add_argument("--rigid-top", action="store_true",
-                        help="natural (Neumann) top instead of the pressure-free surface")
+    parser.add_argument(
+        "--no-progress-bar",
+        action="store_true",
+        help="hide the progress bar of the adjoint propagations",
+    )
+    parser.add_argument(
+        "--damping-reflection",
+        type=float,
+        default=None,
+        help="add a quadratic damping layer of the pad's thickness "
+        "with this theoretical reflection (e.g. 1e-3, as in the "
+        "calibration study); default none",
+    )
+    parser.add_argument(
+        "--rigid-top",
+        action="store_true",
+        help="natural (Neumann) top instead of the pressure-free surface",
+    )
+    parser.add_argument(
+        "--sea-floor-step",
+        action="store_true",
+        help="acoustic only: in the propagation (pilot, estimate, "
+        "validation) the water is a fixed layer above the first "
+        "conforming depth, so the sea floor is an exact step "
+        "instead of the ramp of the bilinear grid; the mesh "
+        "design keeps the original grid",
+    )
+    parser.add_argument(
+        "--discontinuous-velocity",
+        action="store_true",
+        help="sample the material element by element "
+        "(broken KMV space), as the FWI does; with "
+        "--sea-floor-step each side of the sea floor keeps its value",
+    )
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -106,10 +155,20 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--output", required=True, help="output directory")
     parser.add_argument("--theta", type=float, default=0.8)
     parser.add_argument("--initial-cpw", default="auto")
+    parser.add_argument("--cpw-start", type=float, default=2.0,
+                        help="first C of the initial CPW phase (C per wavelength of "
+                             "the sizing velocity: vp acoustic, vs elastic)")
+    parser.add_argument("--cpw-factor", type=float, default=1.5,
+                        help="factor of C between meshes of the initial phase")
     parser.add_argument("--max-iterations", type=int, default=6)
     parser.add_argument("--eta-reliable", type=float, default=0.3,
                         help="initial CPW phase stops when the pilot error is below this")
+    parser.add_argument("--p0", type=float, default=1.8,
+                        help="initial convergence rate p (error ~ N^(-p/2)), used "
+                             "until two iterations give a measured rate")
     parser.add_argument("--growth-min", type=float, default=1.15)
+    parser.add_argument("--growth-max", type=float, default=4.0,
+                        help="largest DOF growth per iteration")
     parser.add_argument("--growth-safety", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=0)
     return parser.parse_args()
@@ -124,43 +183,57 @@ class MarmousiProblem:
     pilot : TwoLevelPilot
         Two-level pilot with the acquisition and boundaries.
     velocity : VelocityGrid
-        Velocity in local ``(z, x)`` positions.
+        Velocity that sizes the meshes, in local ``(z, x)`` positions:
+        :math:`v_p` (acoustic) or :math:`v_s` (elastic).
     domain : RectangularDomain
         Mesh domain, pad included.
     window : callable
         ``window(times, shot)``: boolean ``(n_times, n_receivers)`` window of
         the trace error.
+    conforming_depths : list of float
+        Horizontal interfaces of the meshes.
+    components : int
+        Components of the field: 1 (acoustic) or 2 (elastic).
+    gradient_velocities : tuple of VelocityGrid
+        Velocities of the gradient strategy when there are several
+        (elastic: :math:`v_p` and :math:`v_s`); empty for the acoustic case.
     """
 
     pilot: TwoLevelPilot
     velocity: VelocityGrid
     domain: RectangularDomain
     window: Callable[[np.ndarray, int], np.ndarray]
+    conforming_depths: list[float]
+    components: int = 1
+    gradient_velocities: tuple[VelocityGrid, ...] = ()
 
 
-def velocity_from_npz(path: str, offset: float) -> VelocityGrid:
-    """Build the velocity grid from the calibration-study file.
+def velocity_from_npz(path: str, offset: float, key: str = "vp") -> VelocityGrid:
+    """Build a material grid from the calibration-study file.
 
     Parameters
     ----------
     path : str
-        ``.npz`` with ``vp[ix, idepth]`` (km/s), ``x_origin`` and ``h``.
+        ``.npz`` with ``key[ix, idepth]``, ``x_origin`` and ``h`` (km).
     offset : float
         Position subtracted from ``x`` (km), so that the domain starts at 0.
+    key : str, optional
+        Array to read: ``"vp"`` (the default), ``"vs"`` (km/s, converted
+        from m/s when needed) or ``"rho"``.
 
     Returns
     -------
     VelocityGrid
-        The velocity in spyro's ``(z, x)`` coordinates.
+        The property in spyro's ``(z, x)`` coordinates.
     """
     data = np.load(path)
-    vp = data["vp"].astype(float)
-    if vp.max() > 100.0:
-        vp = vp / 1000.0
+    values = data[key].astype(float)
+    if key != "rho" and values.max() > 100.0:
+        values = values / 1000.0
     h = float(data["h"])
-    n_depth = vp.shape[1]
+    n_depth = values.shape[1]
     # Rows of the grid go upwards: the deepest sample first.
-    return VelocityGrid(vp[:, ::-1].T, z0=-(n_depth - 1) * h,
+    return VelocityGrid(values[:, ::-1].T, z0=-(n_depth - 1) * h,
                         x0=float(data["x_origin"]) - offset, dz=h, dx=h)
 
 
@@ -177,11 +250,22 @@ def build_problem(args: argparse.Namespace) -> MarmousiProblem:
     MarmousiProblem
         Pilot, velocity, domain and trace window.
     """
+    elastic = args.wave == "elastic"
+    if args.depth is not None:
+        depth = args.depth
+    elif elastic:
+        depth = 1.6 - float(np.load(args.model)["z_top_km"])
+    else:
+        depth = 1.6
+    if args.conforming_depths is not None:
+        conforming_depths = list(args.conforming_depths)
+    else:
+        conforming_depths = [] if elastic else [-0.45125]
     # spyro expects 0 <= x <= length_x, so the window is shifted to start at
     # the left end of the pad; meshes and reports use these local positions.
     offset = args.x_range[0] - args.pad
     x0, x1 = args.pad, args.x_range[1] - offset
-    domain = RectangularDomain(z_min=-args.depth - args.pad, x_min=0.0,
+    domain = RectangularDomain(z_min=-depth - args.pad, x_min=0.0,
                                x_max=x1 + args.pad, pad=args.pad)
     velocity = velocity_from_npz(args.model, offset)
     sources = [(-0.05, x) for x in (x0 + 0.125 * (x1 - x0), 0.5 * (x0 + x1),
@@ -204,7 +288,7 @@ def build_problem(args: argparse.Namespace) -> MarmousiProblem:
         numpy.ndarray
             Boolean ``(n_times, n_receivers)``.
         """
-        if args.window_delay < 0:
+        if elastic or args.window_delay < 0:
             return np.ones((len(times), len(receivers)), dtype=bool)
         zs, xs = sources[shot]
         zr = receivers[0][0]
@@ -213,11 +297,13 @@ def build_problem(args: argparse.Namespace) -> MarmousiProblem:
         start = delay + path / 1.5 + args.window_delay
         return times[:, None] > start[None, :]
 
+    damping = (None if args.damping_reflection is None else
+               {"pad_length": args.pad, "reflection": args.damping_reflection})
     dictionary = {
         "options": {"cell_type": "T", "variant": "lumped",
                     "degree": args.degree, "dimension": 2},
         "parallelism": {"type": "spatial"},
-        "mesh": {"length_z": args.depth + args.pad,
+        "mesh": {"length_z": depth + args.pad,
                  "length_x": x1 - x0 + 2 * args.pad, "length_y": 0.0,
                  "mesh_type": "user_mesh"},
         "acquisition": {
@@ -228,9 +314,7 @@ def build_problem(args: argparse.Namespace) -> MarmousiProblem:
         },
         "absorving_boundary_conditions": {
             "status": True, "abc_type": "nrbc", "free_surface": not args.rigid_top,
-            "damping_layer": (None if args.damping_reflection is None else
-                              {"pad_length": args.pad,
-                               "reflection": args.damping_reflection})},
+            "damping_layer": damping},
         "time_axis": {"initial_time": 0.0, "final_time": args.final_time,
                       "dt": 1e-4, "amplitude": 1, "output_frequency": 10**9,
                       "gradient_sampling_frequency": 1},
@@ -240,11 +324,84 @@ def build_problem(args: argparse.Namespace) -> MarmousiProblem:
                           "gradient_filename": None, "adjoint_output": False,
                           "adjoint_filename": None, "debug_output": False},
     }
-    pilot = TwoLevelPilot(dictionary, velocity, window=window,
-                          dt_fraction=args.dt_fraction,
-                          accumulate_every=args.accumulate_every,
-                          progress_bar=not args.no_progress_bar)
-    return MarmousiProblem(pilot, velocity, domain, window)
+    sea_floor_step = getattr(args, "sea_floor_step", False)
+    discontinuous = getattr(args, "discontinuous_velocity", False)
+    if elastic and sea_floor_step:
+        raise ValueError("--sea-floor-step is acoustic only")
+    if not elastic:
+        # 19/11/2026 (teste do fundo do mar exato): só a propagação muda; o desenho das
+        # malhas (MarmousiProblem.velocity) continua com a grade original.
+        propagation = velocity
+        if sea_floor_step:
+            if not conforming_depths:
+                raise ValueError(
+                    "--sea-floor-step needs the sea floor in --conforming-depths"
+                )
+            water = float(velocity.values[-1, 0])
+            if abs(water - 1.5) > 1e-9:
+                raise ValueError(
+                    f"top row of the grid is {water} km/s, not the water (1.5)"
+                )
+            propagation = VelocityGrid(
+                velocity.values,
+                velocity.z0,
+                velocity.x0,
+                velocity.dz,
+                velocity.dx,
+                fixed_layer=(conforming_depths[0], water),
+            )
+        pilot = TwoLevelPilot(
+            dictionary,
+            propagation,
+            window=window,
+            dt_fraction=args.dt_fraction,
+            accumulate_every=args.accumulate_every,
+            progress_bar=not args.no_progress_bar,
+            discontinuous_velocity=discontinuous,
+        )
+        return MarmousiProblem(pilot, velocity, domain, window, conforming_depths)
+
+    # Elastic: vertical point forces, traction-free top (natural), local
+    # absorbing condition on the bottom and sides (or, with ``--abc none``,
+    # traction-free sides and bottom inside the damping layer). The material
+    # placeholders are replaced by the pilot with the fields sampled on each
+    # mesh.
+    dictionary["acquisition"]["amplitude"] = np.array([1.0, 0.0])
+    dictionary["synthetic_data"] = {"type": "object", "density": 1.0,
+                                    "p_wave_velocity": 2.0, "s_wave_velocity": 1.0,
+                                    "real_velocity_file": None}
+    local = args.abc != "none"
+    if not local and damping is None:
+        raise ValueError("--abc none needs --damping-reflection")
+    dictionary["absorving_boundary_conditions"] = {
+        "status": True, "abc_type": "nrbc", "absorb_top": False,
+        "absorb_bottom": local, "absorb_left": local, "absorb_right": local,
+        "nrbc": {"type": args.abc if local else "Stacey", "dt_scheme": "backward"},
+        "damping_layer": damping}
+    vs = velocity_from_npz(args.model, offset, "vs")
+    material = {
+        "density": velocity_from_npz(args.model, offset, "rho"),
+        "p_wave_velocity": velocity,
+        "s_wave_velocity": vs,
+    }
+    pilot = TwoLevelPilot(
+        dictionary,
+        material,
+        window=window,
+        dt_fraction=args.dt_fraction,
+        accumulate_every=args.accumulate_every,
+        progress_bar=not args.no_progress_bar,
+        discontinuous_velocity=discontinuous,
+    )
+    return MarmousiProblem(
+        pilot,
+        vs,
+        domain,
+        window,
+        conforming_depths,
+        components=2,
+        gradient_velocities=(velocity, vs),
+    )
 
 
 def main() -> None:
@@ -260,14 +417,19 @@ def main() -> None:
     initial_cpw = args.initial_cpw if args.initial_cpw == "auto" else float(args.initial_cpw)
     parameters = LoopParameters(tolerance=args.tol, theta=args.theta,
                                 initial_cpw=initial_cpw,
-                                eta_reliable=args.eta_reliable,
+                                cpw_start=args.cpw_start,
+                                cpw_factor=args.cpw_factor,
+                                eta_reliable=args.eta_reliable, p0=args.p0,
                                 max_iterations=args.max_iterations,
                                 growth_min=args.growth_min,
+                                growth_max=args.growth_max,
                                 growth_safety=args.growth_safety, seed=args.seed)
     loop = AutomaticMeshAdaptation(args.strategy, problem.pilot,
                                    problem.velocity, problem.domain,
                                    args.frequency, args.degree, args.output,
-                                   parameters, args.conforming_depths)
+                                   parameters, problem.conforming_depths,
+                                   components=problem.components,
+                                   gradient_velocities=problem.gradient_velocities)
     report = loop.run()
     SpyroEnsemble.print(
         f"accepted: {report['accepted']}  mesh: {report['accepted_mesh']}  "

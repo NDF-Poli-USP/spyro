@@ -13,14 +13,25 @@ import numpy as np
 import pytest
 
 import firedrake as fire
-from spyro.adaptivity import (AdaptiveSizeField, RectangularDomain,
-                              TwoLevelPilot, count_kmv_dofs, generate_mesh,
-                              gradient_density, local_mesh_size,
-                              read_triangulation)
-from spyro.adaptivity.automatic_loop import (AutomaticMeshAdaptation,
-                                             LoopParameters)
-from spyro.adaptivity.mesh_generation import mean_edge_lengths
-from spyro.adaptivity.size_fields import VelocityGrid
+
+femwavemesh = pytest.importorskip("femwavemesh")
+from femwavemesh import (  # noqa: E402
+    AdaptiveSizeField,
+    RectangularDomain,
+    VelocityGrid,
+    count_kmv_dofs,
+    generate_mesh,
+    local_mesh_size,
+    mean_edge_lengths,
+    read_triangulation,
+)
+
+import spyro.adaptivity.automatic_loop as automatic_loop  # noqa: E402
+from spyro.adaptivity import TwoLevelPilot, gradient_density  # noqa: E402
+from spyro.adaptivity.automatic_loop import (  # noqa: E402
+    AutomaticMeshAdaptation,
+    LoopParameters,
+)
 
 INTERFACE = -0.3
 # The pilot and loop tests take minutes (several refined adjoint solves);
@@ -148,9 +159,7 @@ def cpw_size(cpw: float, frequency: float = 5.0) -> VelocityGrid:
     VelocityGrid
         Target edge length :math:`v_p / (C f)` on a grid.
     """
-    grid = velocity_grid()
-    return VelocityGrid(grid.values / (cpw * frequency), grid.z0, grid.x0,
-                        grid.dz, grid.dx)
+    return velocity_grid().scaled(1.0 / (cpw * frequency))
 
 
 @pytest.fixture(scope="module")
@@ -170,6 +179,70 @@ def cpw_mesh(tmp_path_factory: pytest.TempPathFactory) -> str:
     path = tmp_path_factory.mktemp("meshes") / "cpw3.msh"
     generate_mesh(path, DOMAIN, cpw_size(3.0), conforming_depths=[INTERFACE])
     return str(path)
+
+
+def test_loop_meshes_come_from_femwavemesh(
+    tmp_path: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop builds its meshes with femwavemesh, from spyro's size law.
+
+    A uniform-CPW mesh of the loop is the mesh :func:`femwavemesh.generate_mesh`
+    writes for the size :math:`v/(C f)` of the loop's velocity, and its DOFs
+    are those of the KMV space Firedrake builds on it.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Output directory.
+    monkeypatch : pytest.MonkeyPatch
+        Records the calls of the loop to the mesh generator.
+    """
+    calls = []
+
+    def recorded(*args: object, **kwargs: object) -> object:
+        """Record a call and generate the mesh.
+
+        Parameters
+        ----------
+        *args : object
+            Positional arguments of :func:`femwavemesh.generate_mesh`.
+        **kwargs : object
+            Keyword arguments of :func:`femwavemesh.generate_mesh`.
+
+        Returns
+        -------
+        object
+            What the generator returns.
+        """
+        calls.append((args, kwargs))
+        return femwavemesh.generate_mesh(*args, **kwargs)
+
+    monkeypatch.setattr(automatic_loop, "generate_mesh", recorded)
+    pilot = TwoLevelPilot(dictionary(), two_layer)
+    parameters = LoopParameters(tolerance=0.05, grid_spacing=0.01)
+    loop = AutomaticMeshAdaptation(
+        "cpw",
+        pilot,
+        velocity_grid(),
+        DOMAIN,
+        frequency=5.0,
+        degree=2,
+        output_dir=tmp_path,
+        parameters=parameters,
+        conforming_depths=[INTERFACE],
+    )
+    path, dofs = loop.cpw_mesh(3.0)
+    if fire.COMM_WORLD.rank == 0:
+        ((args, kwargs),) = calls
+        assert args[0] == path and args[1] is DOMAIN
+        z, x = DOMAIN.grid(parameters.grid_spacing)
+        Z, X = np.meshgrid(z, x, indexing="ij")
+        expected = femwavemesh.cpw_size(
+            velocity_grid()(Z, X) * loop.size_factor, 3.0, 5.0
+        )
+        assert np.array_equal(args[2].values, expected)
+        assert args[3] == (INTERFACE,)
+    assert dofs == fire.FunctionSpace(fire.Mesh(str(path)), "KMV", 2).dim()
 
 
 def test_mesh_markers_interface_and_dofs(cpw_mesh: str) -> None:
@@ -272,6 +345,87 @@ def test_shot_records_reproduce_pilot_error(cpw_mesh: str) -> None:
     coarse = pilot.shot_record(0, coarse_mesh, result.dt)
     fine = pilot.shot_record(0, fine_mesh, result.dt)
     assert coarse.shape == fine.shape == (result.steps, len(RECEIVERS))
+    error = np.linalg.norm(coarse - fine) / np.linalg.norm(fine)
+    assert error == pytest.approx(result.trace_errors[0], rel=1e-10)
+
+
+def elastic_dictionary(final_time: float = 0.35, damping: bool = False) -> dict:
+    """The small test problem with the isotropic elastic wave.
+
+    Vertical point force, traction-free top and Stacey conditions on the
+    bottom and sides; the material placeholders are replaced by the pilot.
+
+    Parameters
+    ----------
+    final_time : float, optional
+        Duration (s).
+    damping : bool, optional
+        Quadratic damping layer in the pad.
+
+    Returns
+    -------
+    dict
+        Model dictionary for :class:`spyro.IsotropicWave`.
+    """
+    case = dictionary(final_time=final_time, damping=damping)
+    case["acquisition"]["amplitude"] = np.array([1.0, 0.0])
+    case["synthetic_data"] = {"type": "object", "density": 1.0,
+                              "p_wave_velocity": 2.0, "s_wave_velocity": 1.0,
+                              "real_velocity_file": None}
+    case["absorving_boundary_conditions"] = {
+        "status": True, "abc_type": "nrbc", "absorb_top": False,
+        "nrbc": {"type": "Stacey", "dt_scheme": "backward"},
+        "damping_layer": ({"pad_length": DOMAIN.pad, "reflection": 1e-3}
+                          if damping else None)}
+    return case
+
+
+def elastic_material() -> dict:
+    """Two-layer elastic material, :math:`v_s = v_p/2` and unit density.
+
+    Returns
+    -------
+    dict
+        Callables of ``(z, x)`` keyed by material parameter.
+    """
+    return {"density": lambda z, x: np.ones_like(np.asarray(z, dtype=float)),
+            "p_wave_velocity": two_layer,
+            "s_wave_velocity": lambda z, x: 0.5 * two_layer(z, x)}
+
+
+@pytest.mark.parametrize("damping", [False, True])
+def test_elastic_pilot_adjoint_identity_quick(cpw_mesh: str, damping: bool) -> None:
+    """The elastic adjoint indicator closes the same identity.
+
+    Parameters
+    ----------
+    cpw_mesh : str
+        Mesh fixture.
+    damping : bool
+        Damping layer in the pad.
+    """
+    pilot = TwoLevelPilot(elastic_dictionary(damping=damping), elastic_material())
+    result = pilot.run(cpw_mesh, compute_indicator=True)
+    assert result.adjoint_shots == [0]
+    assert result.identity_ratios[0] == pytest.approx(-1.0, abs=1e-8)
+    if fire.COMM_WORLD.rank == 0:
+        assert result.indicators.shape == (1, result.centroids.shape[0])
+
+
+def test_elastic_shot_records_reproduce_pilot_error(cpw_mesh: str) -> None:
+    """Displacement records, both components, give the pilot's trace error.
+
+    Parameters
+    ----------
+    cpw_mesh : str
+        Mesh fixture.
+    """
+    pilot = TwoLevelPilot(elastic_dictionary(), elastic_material())
+    result = pilot.run(cpw_mesh)
+    coarse_mesh, fine_mesh = pilot.load_meshes(cpw_mesh, levels=1)
+    coarse = pilot.shot_record(0, coarse_mesh, result.dt)
+    fine = pilot.shot_record(0, fine_mesh, result.dt)
+    assert coarse.shape == fine.shape == (result.steps, len(RECEIVERS), 2)
     error = np.linalg.norm(coarse - fine) / np.linalg.norm(fine)
     assert error == pytest.approx(result.trace_errors[0], rel=1e-10)
 

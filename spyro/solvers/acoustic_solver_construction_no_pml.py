@@ -3,10 +3,16 @@
 Handles typical BCs, NRBCs or HABCs.
 """
 
-import numpy as np
+from typing import TYPE_CHECKING
+
 import firedrake as fire
 from firedrake import ds, dx, dot, grad
+from ..domains.quadrature import kmv_edge_quadrature_rule
 from ..utils.typing import AbsorbingBCsType
+from .damping_layer import damping_profile
+
+if TYPE_CHECKING:
+    from .acoustic_wave import AcousticWave
 
 
 def build_acoustic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
@@ -59,7 +65,17 @@ def build_acoustic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
         f_abc = (1 / c) * weak_expr_abc
         qr_s = wave.surface_quadrature_rule
 
+        options = wave.input_dictionary.get("absorving_boundary_conditions", {}).get(
+            "nrbc", {}
+        )
         if wave.abc_type == AbsorbingBCsType.HYBRID:
+            if (
+                options.get("dt_scheme", "backward") != "backward"
+                or options.get("quadrature", "default") != "default"
+            ):
+                raise ValueError(
+                    "Centred or nodal acoustic NRBC is not implemented for HABC"
+                )
 
             # NRBC
             le += wave.cosHig * f_abc * ds(**qr_s)
@@ -74,6 +90,26 @@ def build_acoustic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
             )
 
         else:
+            dt_scheme = options.get("dt_scheme", "backward")
+            if dt_scheme == "central":
+                f_abc = (1 / c) * dot((u_trial - u_nm1) / (2.0 * dt), v_test)
+            elif dt_scheme != "backward":
+                raise ValueError(f"Unsupported acoustic NRBC time scheme: {dt_scheme}")
+            quadrature = options.get(
+                "quadrature", "kmv" if dt_scheme == "central" else "default"
+            )
+            if quadrature == "kmv":
+                family = u_trial.function_space().ufl_element().family()
+                if wave.dimension != 2 or family != "Kong-Mulder-Veldhuizen":
+                    raise ValueError(
+                        "Nodal acoustic NRBC quadrature requires triangular KMV "
+                        "elements"
+                    )
+                qr_s = {"scheme": kmv_edge_quadrature_rule(wave.degree)}
+            elif quadrature != "default":
+                raise ValueError(f"Unsupported acoustic NRBC quadrature: {quadrature}")
+            elif dt_scheme == "central":
+                raise ValueError("Centred acoustic NRBC requires nrbc.quadrature='kmv'")
             if wave.absorb_top:
                 le += f_abc * ds(1, **qr_s)
             if wave.absorb_bottom:
@@ -101,7 +137,7 @@ def build_acoustic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
     return m1 + a + le
 
 
-def construct_solver_or_matrix_no_pml(wave):
+def construct_solver_or_matrix_no_pml(wave: "AcousticWave") -> None:
     """Build the Firedrake solver for the acoustic wave, without PML.
 
     Handles typical BCs, NRBCs or HABCs.
@@ -110,6 +146,21 @@ def construct_solver_or_matrix_no_pml(wave):
     ----------
     wave : `acoustic_wave.AcousticWave`
         An instance of the :class:`~spyro.solvers.acoustic_wave.AcousticWave`.
+
+    Returns
+    -------
+    None
+        Store the forward solver and its residual on ``wave``.
+
+    Notes
+    -----
+    For triangular KMV acoustic NRBCs, ``nrbc.dt_scheme="central"`` selects
+    a centred boundary derivative and a positive nodal face rule. The
+    optional ``nrbc.quadrature="kmv"`` also selects that rule with the
+    backward derivative. The default backward derivative and quadrature
+    retain their historical forms. HABC and volume damping are unchanged.
+
+    AI assistance: Codex (OpenAI), optional centred NRBC and tests.
     """
     V = wave.function_space
     quad_rule = wave.quadrature_rule
@@ -157,73 +208,3 @@ def construct_solver_or_matrix_no_pml(wave):
         lin_var,
         solver_parameters=solver_parameters,
     )
-
-
-def damping_profile(wave) -> fire.Function:
-    """Quadratic damping coefficient of the layer along the bottom and sides.
-
-    The layer is the outer ``pad_length`` of the mesh on the bottom and on
-    both sides, found from the extent of the mesh; the top is not damped.
-    With :math:`d` the distance into the layer and :math:`L` its thickness,
-
-    .. math::
-
-        \\gamma = \\gamma_{\\max} \\left(\\frac{d}{L}\\right)^2, \\qquad
-        \\gamma_{\\max} = \\frac{3 v_{\\max} \\ln(1/R)}{2L},
-
-    with :math:`R` the theoretical reflection of the layer and
-    :math:`v_{\\max}` the largest velocity of the model.
-
-    Parameters
-    ----------
-    wave : `acoustic_wave.AcousticWave`
-        Wave with its mesh, space, velocity and ``damping_layer`` set.
-
-    Returns
-    -------
-    firedrake.Function
-        :math:`\\gamma` in the wave's function space (1/s), zero inside.
-    """
-    V = wave.function_space
-    mesh = V.mesh()
-    comm = mesh.comm
-    pad = wave.damping_layer["pad_length"]
-    reflection = wave.damping_layer["reflection"]
-    coordinates = mesh.coordinates.dat.data_ro
-    z_min = comm.allreduce(float(coordinates[:, 0].min()), op=_min_op())
-    x_min = comm.allreduce(float(coordinates[:, 1].min()), op=_min_op())
-    x_max = comm.allreduce(float(coordinates[:, 1].max()), op=_max_op())
-    velocity = wave.c.dat.data_ro
-    v_max = comm.allreduce(float(velocity.max()) if velocity.size else 0.0,
-                           op=_max_op())
-    gamma_max = 3.0 * v_max * np.log(1.0 / reflection) / (2.0 * pad)
-
-    z, x = fire.SpatialCoordinate(mesh)[0], fire.SpatialCoordinate(mesh)[1]
-    d_x = fire.max_value(fire.max_value(x_min + pad - x, x - (x_max - pad)), 0.0)
-    d_z = fire.max_value(z_min + pad - z, 0.0)
-    d = fire.max_value(d_x, d_z) / pad
-    return fire.Function(V, name="damping").interpolate(gamma_max * d * d)
-
-
-def _min_op():
-    """MPI minimum reduction.
-
-    Returns
-    -------
-    mpi4py.MPI.Op
-        ``MPI.MIN``.
-    """
-    from mpi4py import MPI
-    return MPI.MIN
-
-
-def _max_op():
-    """MPI maximum reduction.
-
-    Returns
-    -------
-    mpi4py.MPI.Op
-        ``MPI.MAX``.
-    """
-    from mpi4py import MPI
-    return MPI.MAX

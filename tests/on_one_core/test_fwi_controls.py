@@ -660,4 +660,9 @@ def test_elastic_ufl_derived_adjoint_taylor_remainder(parameter):
 
     assert np.all(np.isfinite(remainders))
     assert np.all(convergence_rates > 1.8), convergence_rates
-    assert np.all(directional_errors < 0.1)
+    # The one-sided difference has an O(step) error, larger for v_s (which
+    # enters the Lame parameters squared): it must halve with the step and end
+    # small. The second-order remainder above is the check of the gradient.
+    assert np.all(directional_errors[1:] < 0.6 * directional_errors[:-1]), \
+        directional_errors
+    assert directional_errors[-1] < 0.05, directional_errors

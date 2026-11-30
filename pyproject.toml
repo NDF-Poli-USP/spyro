@@ -36,6 +36,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Meshes and mesh-size laws of spyro.adaptivity (not on PyPI yet).
+adaptivity = [
+  "femwavemesh @ git+https://github.com/Ig-dolci/femwavemesh.git@5c9aff0179f77d1a5b7bb986555e89fac9193bc8",
+]
 dev = [
   "black",
   "build",

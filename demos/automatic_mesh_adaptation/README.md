@@ -14,12 +14,13 @@ Three strategies choose the next mesh (module `spyro.adaptivity`):
 | `gradient` | budget redistributed by the smoothed squared velocity gradient            |
 | `adjoint`  | budget redistributed by the dual-weighted residual of the trace error     |
 
-The adjoint indicator uses spyro's automated adjoint: the refined forward
-solve is recorded on the pyadjoint tape, the windowed trace functional is
-differentiated, and the adjoint of each time step is read from the tape. The
-residual of the prolonged coarse trajectory, weighted by those adjoints, is
-localized on the refined cells. The pilot reports the identity
-`sum(eta_K) - sum(f(lambda)) = -2 J`, exact to round-off.
+The adjoint indicator uses spyro's UFL-derived implemented adjoint: the
+residual of one refined time step is differentiated with respect to its
+three states and the exact discrete adjoint is integrated backwards, with the
+windowed trace misfit at the receivers. The residual of the prolonged coarse
+trajectory, weighted by those adjoints, is localized on the refined cells.
+The pilot reports the identity `sum(eta_K) - sum(f(lambda)) = -2 J`, exact to
+round-off.
 
 ## Running
 
@@ -34,6 +35,48 @@ mpiexec -n 4 python marmousi_automatic_loop.py --model marmousi_window.npz \
 `--strategy cpw` and `--strategy gradient` run the same loop. The report
 `report_<strategy>.json` lists every pilot (mesh, DOFs, error per shot,
 growth, cost in DOF-steps and wall time) and the accepted mesh.
+
+### Elastic wave
+
+`--wave elastic` uses spyro's isotropic elastic solver on a land window (the
+water removed, the sea floor as the traction-free top), with `vp` and `vs` as
+the material parameters and the density fixed. The window comes from
+`make_elastic_window.py` of the calibration study (`vp`, `vs`, `rho`,
+`z_top_km`). Sources are vertical point forces, the traces are both
+displacement components, the error uses the full traces and the meshes are
+sized by `vs`:
+
+```bash
+mpiexec -n 4 python marmousi_automatic_loop.py --wave elastic \
+    --model marmousi_window_elastic_s250.npz --frequency 3.5 \
+    --damping-reflection 1e-3 --strategy adjoint --tol 0.05 \
+    --output results/elastic_s250_3p5hz
+```
+
+With the slow shear velocity under the sea floor (about 0.3 km/s) an
+elastic mesh has about ten times the degrees of freedom of the acoustic one
+at the same cells per wavelength, and a time step about four times smaller.
+
+### Real error against a reference
+
+The loop accepts a mesh on the two-level estimate. `validate_against_reference.py`
+measures the real trace error of the accepted meshes against an independent
+reference. Without a reference from another code (the acoustic case has the
+calibration study's U5m), `make_reference.py` builds one with spyro on a fine
+uniform-CPW mesh. Two references bound the error of the finer one:
+
+```bash
+for C in 4 6; do
+  mpiexec -n 4 python make_reference.py --wave elastic \
+      --model marmousi_window_elastic_s250.npz --frequency 3.5 \
+      --damping-reflection 1e-3 --cpw $C --output references/elastic_C$C.npz
+done
+mpiexec -n 4 python validate_against_reference.py --wave elastic \
+    --model marmousi_window_elastic_s250.npz --frequency 3.5 \
+    --damping-reflection 1e-3 --reference references/elastic_C6.npz \
+    --cases production --meshes references/elastic_C4.msh results/*/meshes/*.msh \
+    --report results/validation_elastic.json
+```
 
 ## Notes
 
