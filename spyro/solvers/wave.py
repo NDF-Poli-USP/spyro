@@ -164,6 +164,9 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         self.automated_adjoint = None
         self.functional_value = None
         self.misfit = None
+        # Optional time-receiver weights of the misfit, shaped like the shot
+        # record of one propagation; ``None`` weighs every sample by one.
+        self.misfit_window = None
         self.forward_residual_form = None
         self.forward_residual_states = None
         self.current_time = 0.0

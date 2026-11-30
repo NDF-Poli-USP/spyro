@@ -14,6 +14,14 @@ after the other on a single member partitioned over every rank
 (``parallelism = "spatial"``) must give the same functional and the same
 derivative, up to the rounding of a different partition; so must the
 automated adjoint's tape.
+
+The serial reference is the sum of the single shots, each run alone on every
+rank. Elastic shots cannot yet run one after the other on one member (the
+serial-shot propagator resets them with ``reset_pressure``, which only the
+acoustic solver has), so the serial shots are compared for an acoustic medium
+only. The sources are kept off the element edges: there, a point source split
+between three spatial partitions is injected wrongly by the point-source code
+of this base, whatever the adjoint.
 """
 
 import firedrake as fire
@@ -46,7 +54,8 @@ def sources(number: int) -> list:
     list of tuple
         Source locations.
     """
-    return [(-0.1, x) for x in np.linspace(0.3, 0.7, number)]
+    # Off the edges of the 0.25 km triangles, diagonals included.
+    return [(-0.1, x) for x in np.linspace(0.31, 0.71, number)]
 
 
 def directional_derivative(functional: object) -> float:
@@ -114,11 +123,22 @@ def check_ensemble(elastic: bool, settings: dict) -> None:
     functional = ensemble.reduced_functional(adjoint_type=UFL, **settings)
     value, slope = functional.value, directional_derivative(functional)
 
-    serial = build_inversion(elastic, sources=shots, parallelism="spatial")
-    assert serial.comm.ensemble_comm.size == 1
-    reference = serial.reduced_functional(adjoint_type=UFL)
-    assert value == pytest.approx(reference.value, rel=1e-12)
-    assert slope == pytest.approx(directional_derivative(reference), rel=1e-10)
+    reference_value = 0.0
+    reference_slope = 0.0
+    for shot in shots:
+        single = build_inversion(elastic, sources=[shot], parallelism="spatial")
+        assert single.comm.ensemble_comm.size == 1
+        reference = single.reduced_functional(adjoint_type=UFL)
+        reference_value += reference.value
+        reference_slope += directional_derivative(reference)
+    assert value == pytest.approx(reference_value, rel=1e-12)
+    assert slope == pytest.approx(reference_slope, rel=1e-10)
+
+    if not elastic:
+        serial = build_inversion(elastic, sources=shots, parallelism="spatial")
+        reference = serial.reduced_functional(adjoint_type=UFL)
+        assert value == pytest.approx(reference.value, rel=1e-12)
+        assert slope == pytest.approx(directional_derivative(reference), rel=1e-10)
 
     tape = build_inversion(elastic, sources=shots).reduced_functional(
         adjoint_type=AUTOMATED

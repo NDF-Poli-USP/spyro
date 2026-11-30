@@ -1,5 +1,7 @@
 """One-step UFL-derived adjoint with registers independent of forward replay."""
 
+from collections.abc import Callable
+
 import firedrake as fire
 
 from .backward_time_integration import (
@@ -16,7 +18,7 @@ from ..utils.typing import RieszMapType
 
 
 class UFLAdjointStepper:
-    """Advance one UFL-derived adjoint step and accumulate its gradient.
+    """Advance one UFL-derived adjoint step and optionally its gradient.
 
     The reverse sweep of a checkpointed forward is driven by a
     :class:`~spyro.solvers.checkpointing.CheckpointManager`, which recomputes
@@ -29,6 +31,13 @@ class UFLAdjointStepper:
     ----------
     wave : Wave
         Wave with a completed forward and its receiver misfit.
+    compute_gradient : bool, optional
+        Accumulate the gradient. Default ``True``; with ``False`` only the
+        adjoint is propagated, for ``step_callback``.
+    step_callback : callable, optional
+        Called as ``step_callback(step, adjoint)`` right after each adjoint
+        solve, in reverse order of the steps. ``adjoint`` is overwritten
+        afterwards, so copy it to keep it.
     riesz_map : RieszMapType, optional
         ``L2`` (the default) accumulates the gradient, ``l2`` the derivative.
 
@@ -40,15 +49,23 @@ class UFLAdjointStepper:
     """
 
     def __init__(
-        self, wave: object, riesz_map: RieszMapType = RieszMapType.L2
+        self,
+        wave: object,
+        compute_gradient: bool = True,
+        step_callback: Callable[[int, fire.Function], None] | None = None,
+        riesz_map: RieszMapType = RieszMapType.L2,
     ) -> None:
-        if wave.gradient_sampling_frequency != 1:
+        if compute_gradient and wave.gradient_sampling_frequency != 1:
             raise ValueError(
                 "The UFL-derived implemented adjoint needs "
                 "gradient_sampling_frequency = 1."
             )
-        controls = _require_ufl_differentiation_inputs(wave)
+        controls = _require_ufl_differentiation_inputs(
+            wave, need_controls=compute_gradient
+        )
         self.wave = wave
+        self.compute_gradient = compute_gradient
+        self.callback = step_callback
         # The recorded trajectory is authoritative: division of a rounded
         # final time by dt can otherwise lose one reverse step.
         self.nt = len(wave.misfit)
@@ -72,6 +89,8 @@ class UFLAdjointStepper:
         self.dJ = {}
         self.updates = {}
         self.contributions = {}
+        if not compute_gradient:
+            return
         for key, control in _control_map(controls).items():
             self.dJ[key] = _zero_gradient(control, riesz_map)
             self.updates[key], self.contributions[key] = (
@@ -79,7 +98,7 @@ class UFLAdjointStepper:
             )
 
     def step(self, n: int, np1: State, current: State, previous: State) -> None:
-        """Solve a single reverse step, then accumulate its gradient.
+        """Solve a single reverse step, then accumulate its gradient if asked.
 
         Parameters
         ----------
@@ -100,10 +119,11 @@ class UFLAdjointStepper:
         if n != self.next_step:
             raise RuntimeError("Adjoint steps must be consecutive and descending.")
         wave = self.wave
-        for function, values in zip(
-            wave.forward_residual_states, (np1, current, previous)
-        ):
-            assign_state(function, values)
+        if self.compute_gradient:
+            for function, values in zip(
+                wave.forward_residual_states, (np1, current, previous)
+            ):
+                assign_state(function, values)
         misfit = wave.receivers.apply_receivers_as_source_vertex_only_mesh(
             wave.misfit[n], wave.get_adjoint_receiver_source_space()
         )
@@ -111,6 +131,8 @@ class UFLAdjointStepper:
             misfit.assign(0.5 * misfit)
         wave.set_adjoint_source(misfit)
         self.adjoint_solver.solve()
+        if self.callback is not None:
+            self.callback(n, wave.get_function(state=self.next))
         for key, update in self.updates.items():
             update()
             self.dJ[key] += self.contributions[key]
@@ -118,15 +140,15 @@ class UFLAdjointStepper:
         self.current.assign(self.next)
         self.next_step -= 1
 
-    def finish(self) -> fire.Function | fire.Cofunction | PhysicalParameters:
+    def finish(self) -> fire.Function | fire.Cofunction | PhysicalParameters | None:
         """Finalize the adjoint and apply its time quadrature scaling.
 
         Returns
         -------
-        firedrake.Function or firedrake.Cofunction or PhysicalParameters
+        firedrake.Function or firedrake.Cofunction or PhysicalParameters or None
             Completed gradient, or derivative under ``riesz_map=l2``, shaped
             as :func:`~spyro.solvers.backward_time_integration.backward_wave_propagator`
-            returns it.
+            returns it; ``None`` for an adjoint-only sweep.
 
         Raises
         ------
@@ -144,4 +166,6 @@ class UFLAdjointStepper:
         wave.vstate = self.current
         wave.next_vstate = self.next
         wave.current_time = 0.0
+        if not self.compute_gradient:
+            return None
         return _finish_ufl_gradient(self.dJ, wave.dt, self.controls_are_dict)

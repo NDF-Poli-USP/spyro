@@ -22,9 +22,11 @@ def backward_wave_propagator(
     wave: Wave,
     dt: float | None = None,
     adjoint_type: AdjointType = AdjointType.IMPLEMENTED_ADJOINT,
+    step_callback: Callable[[int, fire.Function], None] | None = None,
+    compute_gradient: bool = True,
     riesz_map: RieszMapType = RieszMapType.L2,
     checkpoint_manager: object | None = None,
-) -> fire.Function | fire.Cofunction | PhysicalParameters:
+) -> fire.Function | fire.Cofunction | PhysicalParameters | None:
     """Propagate the adjoint wave backwards in time.
 
     Currently uses central differences.
@@ -38,6 +40,15 @@ def backward_wave_propagator(
         that was estabilished in the wave object for the adjoint model.
     adjoint_type : AdjointType, optional
         Implemented adjoint variant to use.
+    step_callback : callable, optional
+        Called as ``step_callback(step, adjoint)`` right after the adjoint of
+        each time step is solved, in reverse order of the steps. ``adjoint``
+        is the adjoint state of the forward solve of that step; it is
+        overwritten afterwards, so copy it to keep it.
+    compute_gradient : bool, optional
+        Accumulate the gradient. Default True. With False only the adjoint
+        is propagated (for ``step_callback``), the stored forward solution is
+        not needed and nothing is returned.
     riesz_map : RieszMapType, optional
         ``L2`` (the default) returns the gradient, the representer of the
         derivative in the :math:`L^2` inner product of the control space,
@@ -52,10 +63,11 @@ def backward_wave_propagator(
 
     Returns
     -------
-    firedrake.Function or firedrake.Cofunction or PhysicalParameters
+    firedrake.Function or firedrake.Cofunction or PhysicalParameters or None
         Calculated gradient, or derivative under ``riesz_map=l2``. Acoustic
         controls return one field. Isotropic elastic controls return one
-        field per material parameter, keyed by it.
+        field per material parameter, keyed by it. ``None`` when
+        ``compute_gradient`` is False.
 
     Raises
     ------
@@ -93,7 +105,12 @@ def backward_wave_propagator(
             raise ValueError("Checkpoint replay requires the original forward dt.")
         from .ufl_adjoint_stepper import UFLAdjointStepper
 
-        stepper = UFLAdjointStepper(wave, riesz_map=riesz_map)
+        stepper = UFLAdjointStepper(
+            wave,
+            compute_gradient=compute_gradient,
+            step_callback=step_callback,
+            riesz_map=riesz_map,
+        )
         manager.run_reverse(stepper.step)
         return stepper.finish()
 
@@ -127,14 +144,16 @@ def backward_wave_propagator(
 
     form_controls = None
     if use_ufl_differentiation:
-        if freq != 1:
+        if compute_gradient and freq != 1:
             # The residual of step n pairs u^{n+1}, u^n and u^{n-1}, so every
             # forward step must be stored.
             raise ValueError(
                 "The UFL-derived implemented adjoint needs "
                 "gradient_sampling_frequency = 1."
             )
-        form_controls = _require_ufl_differentiation_inputs(wave)
+        form_controls = _require_ufl_differentiation_inputs(
+            wave, need_controls=compute_gradient,
+        )
     # Initialize the reduced gradient accumulator with zero in the control
     # space(s).  During the backward time loop each step adds a contribution
     #
@@ -149,7 +168,9 @@ def backward_wave_propagator(
     # ``_SINGLE_CONTROL_KEY``; elastic exposes one accumulator per material
     # parameter. The public return value is unwrapped back to a single Function
     # for acoustic at the end of the routine.
-    if use_ufl_differentiation:
+    if not compute_gradient:
+        dJ = None
+    elif use_ufl_differentiation:
         dJ = {
             parameter: _zero_gradient(control, riesz_map)
             for parameter, control in _control_map(form_controls).items()
@@ -164,9 +185,12 @@ def backward_wave_propagator(
     rhs_forcing = None
     if not use_ufl_differentiation and not wave.use_vertex_only_mesh:
         rhs_forcing = fire.Cofunction(receiver_source_space.dual())
-    grad_solver, forward_field, uadj, gradi = _build_gradient_solver(
-        wave, mask_available, use_ufl_differentiation, form_controls, riesz_map,
-    )
+    if compute_gradient:
+        grad_solver, forward_field, uadj, gradi = _build_gradient_solver(
+            wave, mask_available, use_ufl_differentiation, form_controls, riesz_map,
+        )
+    else:
+        uadj = fire.Function(receiver_source_space)
     if use_ufl_differentiation:
         adjoint_solver = build_adjoint_solver(
             wave.forward_residual_form,
@@ -201,8 +225,10 @@ def backward_wave_propagator(
         else:
             wave.rhs_no_pml_source().assign(misfit_form)
         adjoint_solver.solve()
+        if step_callback is not None:
+            step_callback(step, wave.get_function(state=wave.next_vstate))
 
-        if step % wave.gradient_sampling_frequency == 0:
+        if compute_gradient and step % wave.gradient_sampling_frequency == 0:
             # Assign the adjoint solution at the step `np1` to `uadj`.
             uadj.assign(wave.get_function(state=wave.next_vstate))
 
@@ -243,10 +269,15 @@ def backward_wave_propagator(
         wave.vstate = wave.next_vstate
         t = step * float(dt)
 
+    if not compute_gradient:
+        uadj.assign(wave.get_function(state=wave.vstate))
     wave.adjoint_solution = uadj
     wave.current_time = t
 
     helpers.display_progress(wave.comm, t)
+
+    if not compute_gradient:
+        return None
 
     if use_ufl_differentiation:
         return _finish_ufl_gradient(dJ, dt, controls_are_dict)
@@ -637,8 +668,22 @@ def _get_form_controls(wave: Wave):
     return dict(controls.items())
 
 
-def _require_ufl_differentiation_inputs(wave: Wave):
-    """Return UFL controls or raise for missing UFL-derived adjoint inputs."""
+def _require_ufl_differentiation_inputs(wave: Wave, need_controls: bool = True):
+    """Return UFL controls or raise for missing UFL-derived adjoint inputs.
+
+    Parameters
+    ----------
+    wave : Wave
+        Wave whose forward residual drives the adjoint.
+    need_controls : bool, optional
+        Whether the controls are needed (a gradient is computed). Default
+        ``True``; with ``False`` only the residual is checked.
+
+    Returns
+    -------
+    firedrake.Function or dict or None
+        The controls, or ``None`` when they are not needed.
+    """
     if wave.forward_residual_form is None:
         raise ValueError(
             "UFL-derived implemented adjoint requires "
@@ -650,6 +695,8 @@ def _require_ufl_differentiation_inputs(wave: Wave):
             "wave.forward_residual_states."
         )
 
+    if not need_controls:
+        return None
     controls = _get_form_controls(wave)
     if controls is None:
         raise ValueError(

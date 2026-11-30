@@ -686,3 +686,51 @@ def test_replay_needs_the_ufl_derived_adjoint() -> None:
             adjoint_type=AdjointType.IMPLEMENTED_ADJOINT,
             checkpoint_manager=object(),
         )
+
+
+def test_replayed_adjoint_only_sweep_matches_stored(observed: tuple) -> None:
+    """Without a gradient, replay hands every step the stored-path adjoint.
+
+    The adjoint of each step, as ``step_callback`` sees it, is the same
+    whether the forward was stored or is replayed from a mixed schedule, and
+    an adjoint-only sweep returns nothing.
+
+    Parameters
+    ----------
+    observed : tuple
+        ``(elastic, mesh, record)`` of the true model.
+    """
+    adjoints = []
+    for schedule in (None, lambda steps: checkpoint_schedule(steps, 3)):
+        elastic, mesh, record = observed
+        wave = build_wave(elastic, GUESS, mesh=mesh)
+        wave.enable_implemented_adjoint(adjoint_type=UFL)
+        wave.real_shot_record = record
+        wave.enable_checkpointing(schedule)
+        wave.forward_solve()
+        seen = {}
+
+        def keep(step: int, adjoint: object, seen: dict = seen) -> None:
+            """Copy the adjoint of one step.
+
+            Parameters
+            ----------
+            step : int
+                Reverse step.
+            adjoint : firedrake.Function
+                Its adjoint state.
+            seen : dict
+                Where the copies are kept.
+            """
+            seen[step] = adjoint.dat.data_ro.copy()
+
+        result = backward_wave_propagator(
+            wave, adjoint_type=UFL, step_callback=keep, compute_gradient=False
+        )
+        assert result is None
+        adjoints.append(seen)
+    stored, replayed = adjoints
+    assert sorted(replayed) == sorted(stored)
+    scale = max(np.abs(value).max() for value in stored.values())
+    for step, value in stored.items():
+        assert np.abs(replayed[step] - value).max() <= 1e-12 * scale, step
