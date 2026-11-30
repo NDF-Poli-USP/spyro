@@ -193,10 +193,16 @@ def minimize_with_tao(
         PETSc options for TAO, such as ``{"tao_max_it": 20}``. The method is
         always BQNLS, TAO's bound-constrained quasi-Newton method.
     record : callable, optional
-        Called ``record(iteration, functional, controls)`` after each
-        iteration TAO accepts, with the controls it stands at as a list of
-        fresh fields. The starting point is not reported: it is the value the
-        caller already has, from evaluating the functional to get here.
+        Called ``record(iteration, functional, controls, gradient_norm)``
+        after each iteration TAO accepts, with the controls it stands at as a
+        list of fresh fields and TAO's norm of the projected gradient there
+        (in the lumped :math:`L^2` metric, without the components of the
+        active bounds). The starting point is not reported: it is the value the
+        caller already has, from evaluating the functional to get here. When
+        it returns a true value the optimization ends at that iterate, which
+        is returned without the warning of an unconverged stop: this is how
+        a caller interrupts TAO between accepted iterates, for instance to
+        change the discretization.
 
     Returns
     -------
@@ -254,17 +260,26 @@ def minimize_with_tao(
         vec_interface.from_petsc(tao.getSolution(), iterate)
         return lumped_functional.map_result(iterate)
 
+    stopped_by_record = False
     if record is not None:
         def monitor(tao):
-            iteration, functional = tao.getSolutionStatus()[:2]
-            if iteration:
-                record(iteration, functional, iterate_of(tao))
+            nonlocal stopped_by_record
+            iteration, functional, gradient_norm = tao.getSolutionStatus()[:3]
+            if iteration and record(
+                iteration, functional, iterate_of(tao), gradient_norm
+            ):
+                # TAO's own convergence test runs right after the monitor and
+                # ends the solve on an exhausted iteration limit.
+                stopped_by_record = True
+                tao.setMaximumIterations(iteration)
 
         solver.tao.setMonitor(monitor)
 
     try:
         return lumped_functional.map_result(as_list(solver.solve()))
     except TAOConvergenceError as error:
+        if stopped_by_record:
+            return iterate_of(solver.tao)
         warnings.warn(
             f"{error} Returning the last iterate raise the iteration limit "
             "or loosen the tolerances in the TAO options if the optimization "

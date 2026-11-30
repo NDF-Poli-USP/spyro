@@ -18,13 +18,18 @@ from spyro.solvers.damping_layer import damping_profile
 PAD = 0.25
 
 
-def build_wave(damping: bool) -> spyro.AcousticWave:
+def build_wave(
+    damping: bool, reference_velocity: float | None = None
+) -> spyro.AcousticWave:
     """Small constant-velocity problem with rigid sides and bottom.
 
     Parameters
     ----------
     damping : bool
         Add the damping layer.
+    reference_velocity : float, optional
+        Velocity that sets the strength of the layer, instead of the largest
+        velocity of the model.
 
     Returns
     -------
@@ -44,18 +49,41 @@ def build_wave(damping: bool) -> spyro.AcousticWave:
                         "receiver_locations": spyro.create_transect(
                             (-0.2, 0.3), (-0.2, 0.7), 5)},
         "absorving_boundary_conditions": {
-            "status": True, "abc_type": "nrbc", "free_surface": True,
-            "absorb_bottom": False, "absorb_right": False, "absorb_left": False,
-            "damping_layer": ({"pad_length": PAD, "reflection": 1e-3}
-                              if damping else None)},
-        "time_axis": {"initial_time": 0.0, "final_time": 1.5, "dt": 0.002,
-                      "amplitude": 1, "output_frequency": 10**9,
-                      "gradient_sampling_frequency": 1},
-        "visualization": {"forward_output": False, "forward_output_filename": None,
-                          "fwi_velocity_model_output": False,
-                          "velocity_model_filename": None, "gradient_output": False,
-                          "gradient_filename": None, "adjoint_output": False,
-                          "adjoint_filename": None, "debug_output": False},
+            "status": True,
+            "abc_type": "nrbc",
+            "free_surface": True,
+            "absorb_bottom": False,
+            "absorb_right": False,
+            "absorb_left": False,
+            "damping_layer": (
+                {
+                    "pad_length": PAD,
+                    "reflection": 1e-3,
+                    "reference_velocity": reference_velocity,
+                }
+                if damping
+                else None
+            ),
+        },
+        "time_axis": {
+            "initial_time": 0.0,
+            "final_time": 1.5,
+            "dt": 0.002,
+            "amplitude": 1,
+            "output_frequency": 10**9,
+            "gradient_sampling_frequency": 1,
+        },
+        "visualization": {
+            "forward_output": False,
+            "forward_output_filename": None,
+            "fwi_velocity_model_output": False,
+            "velocity_model_filename": None,
+            "gradient_output": False,
+            "gradient_filename": None,
+            "adjoint_output": False,
+            "adjoint_filename": None,
+            "debug_output": False,
+        },
     }
     wave = spyro.AcousticWave(dictionary=dictionary)
     wave.set_mesh(input_mesh_parameters={"edge_length": 0.05})
@@ -73,6 +101,20 @@ def test_damping_profile_is_zero_inside_and_grows_into_the_pad() -> None:
     assert gamma.min() == pytest.approx(0.0)
     assert gamma.max() == pytest.approx(gamma_max, rel=1e-6)
     assert np.count_nonzero(gamma) < gamma.size
+
+
+def test_damping_reference_velocity_fixes_the_layer() -> None:
+    """A reference velocity, not the model's largest one, sets the layer."""
+    wave = build_wave(damping=True, reference_velocity=3.0)
+    wave.forward_solve()
+    gamma = damping_profile(wave).dat.data_ro
+    assert gamma.max() == pytest.approx(3.0 * 3.0 * np.log(1e3) / (2.0 * PAD), rel=1e-6)
+    # The same layer whatever the velocity of the model.
+    wave.set_initial_velocity_model(constant=2.5)
+    wave.forward_solve()
+    assert np.array_equal(damping_profile(wave).dat.data_ro, gamma)
+    with pytest.raises(ValueError, match="reference_velocity"):
+        build_wave(damping=True, reference_velocity=0.0)
 
 
 def test_damping_layer_absorbs_late_arrivals() -> None:

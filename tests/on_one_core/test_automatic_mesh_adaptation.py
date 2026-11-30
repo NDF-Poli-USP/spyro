@@ -13,14 +13,25 @@ import numpy as np
 import pytest
 
 import firedrake as fire
-from spyro.adaptivity import (AdaptiveSizeField, RectangularDomain,
-                              TwoLevelPilot, count_kmv_dofs, generate_mesh,
-                              gradient_density, local_mesh_size,
-                              read_triangulation)
-from spyro.adaptivity.automatic_loop import (AutomaticMeshAdaptation,
-                                             LoopParameters)
-from spyro.adaptivity.mesh_generation import mean_edge_lengths
-from spyro.adaptivity.size_fields import VelocityGrid, size_perturbation
+
+femwavemesh = pytest.importorskip("femwavemesh")
+from femwavemesh import (  # noqa: E402
+    AdaptiveSizeField,
+    RectangularDomain,
+    VelocityGrid,
+    count_kmv_dofs,
+    generate_mesh,
+    local_mesh_size,
+    mean_edge_lengths,
+    read_triangulation,
+)
+
+import spyro.adaptivity.automatic_loop as automatic_loop  # noqa: E402
+from spyro.adaptivity import TwoLevelPilot, gradient_density  # noqa: E402
+from spyro.adaptivity.automatic_loop import (  # noqa: E402
+    AutomaticMeshAdaptation,
+    LoopParameters,
+)
 
 INTERFACE = -0.3
 # The pilot and loop tests take minutes (several refined adjoint solves);
@@ -170,41 +181,68 @@ def cpw_mesh(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(path)
 
 
-def test_velocity_grid_scaled() -> None:
-    """Scaling keeps the geometry and multiplies the interpolated values."""
-    grid = velocity_grid()
-    scaled = grid.scaled(0.25)
-    z = np.array([-1.3, -0.4, 0.0])
-    x = np.array([0.1, 0.7, 1.9])
-    assert (scaled.z0, scaled.x0, scaled.dz, scaled.dx) == (grid.z0, grid.x0,
-                                                            grid.dz, grid.dx)
-    np.testing.assert_allclose(scaled(z, x), 0.25 * grid(z, x))
+def test_loop_meshes_come_from_femwavemesh(
+    tmp_path: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop builds its meshes with femwavemesh, from spyro's size law.
 
+    A uniform-CPW mesh of the loop is the mesh :func:`femwavemesh.generate_mesh`
+    writes for the size :math:`v/(C f)` of the loop's velocity, and its DOFs
+    are those of the KMV space Firedrake builds on it.
 
-def test_size_perturbation_statistics() -> None:
-    """Seed 0 is unperturbed; other seeds are smooth, reproducible and distinct."""
-    shape, spacing = (120, 160), 0.005
-    np.testing.assert_array_equal(size_perturbation(shape, spacing, 0), 1.0)
-    first = size_perturbation(shape, spacing, 1)
-    np.testing.assert_array_equal(first, size_perturbation(shape, spacing, 1))
-    assert first.mean() == pytest.approx(1.0)
-    assert first.std() == pytest.approx(0.03)
-    assert np.abs(np.diff(first, axis=1)).max() < 0.01
-    assert not np.allclose(first, size_perturbation(shape, spacing, 2))
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Output directory.
+    monkeypatch : pytest.MonkeyPatch
+        Records the calls of the loop to the mesh generator.
+    """
+    calls = []
 
+    def recorded(*args: object, **kwargs: object) -> object:
+        """Record a call and generate the mesh.
 
-def test_size_perturbation_gives_a_different_mesh(tmp_path) -> None:
-    """gmsh alone repeats the mesh; the perturbed size field changes it."""
-    size = cpw_size(3.0)
-    factor = size_perturbation(size.values.shape, size.dz, 1)
-    meshes = {}
-    for name, field, seed in [("plain", size, 0), ("gmsh_seed", size, 1),
-                              ("perturbed", size.scaled(factor), 1)]:
-        path = generate_mesh(tmp_path / f"{name}.msh", DOMAIN, field, seed=seed)
-        meshes[name] = read_triangulation(path)
-    assert np.array_equal(meshes["plain"][0], meshes["gmsh_seed"][0])
-    assert (meshes["plain"][1].shape != meshes["perturbed"][1].shape
-            or not np.allclose(meshes["plain"][0], meshes["perturbed"][0]))
+        Parameters
+        ----------
+        *args : object
+            Positional arguments of :func:`femwavemesh.generate_mesh`.
+        **kwargs : object
+            Keyword arguments of :func:`femwavemesh.generate_mesh`.
+
+        Returns
+        -------
+        object
+            What the generator returns.
+        """
+        calls.append((args, kwargs))
+        return femwavemesh.generate_mesh(*args, **kwargs)
+
+    monkeypatch.setattr(automatic_loop, "generate_mesh", recorded)
+    pilot = TwoLevelPilot(dictionary(), two_layer)
+    parameters = LoopParameters(tolerance=0.05, grid_spacing=0.01)
+    loop = AutomaticMeshAdaptation(
+        "cpw",
+        pilot,
+        velocity_grid(),
+        DOMAIN,
+        frequency=5.0,
+        degree=2,
+        output_dir=tmp_path,
+        parameters=parameters,
+        conforming_depths=[INTERFACE],
+    )
+    path, dofs = loop.cpw_mesh(3.0)
+    if fire.COMM_WORLD.rank == 0:
+        ((args, kwargs),) = calls
+        assert args[0] == path and args[1] is DOMAIN
+        z, x = DOMAIN.grid(parameters.grid_spacing)
+        Z, X = np.meshgrid(z, x, indexing="ij")
+        expected = femwavemesh.cpw_size(
+            velocity_grid()(Z, X) * loop.size_factor, 3.0, 5.0
+        )
+        assert np.array_equal(args[2].values, expected)
+        assert args[3] == (INTERFACE,)
+    assert dofs == fire.FunctionSpace(fire.Mesh(str(path)), "KMV", 2).dim()
 
 
 def test_mesh_markers_interface_and_dofs(cpw_mesh: str) -> None:

@@ -32,7 +32,8 @@ from pathlib import Path
 import firedrake as fire
 import numpy as np
 
-from spyro.adaptivity import generate_mesh
+from femwavemesh import generate_mesh
+
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 from marmousi_automatic_loop import add_problem_arguments, build_problem
 from validate_against_reference import sampled_step, sampled_traces

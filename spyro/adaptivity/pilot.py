@@ -55,7 +55,7 @@ from __future__ import annotations
 import copy
 import gc
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -112,6 +112,9 @@ class PilotResult:
     repeated_shots : list of int
         Shots propagated a second time, to compute an adjoint first skipped
         (see :meth:`TwoLevelPilot.run`).
+    records : dict of int to tuple of numpy.ndarray
+        Coarse and refined receiver records of each shot, kept only when the
+        pilot was built with ``keep_records``.
     """
 
     mesh_file: str
@@ -127,6 +130,7 @@ class PilotResult:
     source_terms: dict[int, float] = field(default_factory=dict)
     adjoint_shots: list[int] = field(default_factory=list)
     repeated_shots: list[int] = field(default_factory=list)
+    records: dict[int, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
 
     @property
     def worst_trace_error(self) -> float:
@@ -164,6 +168,73 @@ def nodal_velocity(function_space: fire.FunctionSpace,
     ).interpolate(mesh.coordinates)
     c = fire.Function(function_space, name="velocity")
     points = coordinates.dat.data_ro_with_halos
+    c.dat.data_with_halos[:] = velocity(points[:, 0], points[:, 1])
+    return c
+
+
+def broken_nodes(
+    function_space: fire.FunctionSpace,
+) -> tuple[fire.FunctionSpace, np.ndarray]:
+    """Element-wise copy of a space and the points where its values sit.
+
+    The broken space has the same element as ``function_space`` but no
+    continuity: a node shared by several elements has one value in each. To
+    tell them apart, each value is placed a tiny step from its node towards
+    the centre of its element, so a model with a jump on an edge of the mesh
+    (an interface the mesh conforms to) gives each side its own value.
+
+    Parameters
+    ----------
+    function_space : firedrake.FunctionSpace
+        Scalar Lagrange-type space (e.g. KMV).
+
+    Returns
+    -------
+    tuple
+        The broken space and the points ``(n_values, 2)`` in ``(z, x)``,
+        locally owned values and halos.
+    """
+    mesh = function_space.mesh()
+    element = fire.BrokenElement(function_space.ufl_element())
+    broken = fire.FunctionSpace(mesh, element)
+    vector = fire.VectorFunctionSpace(mesh, element)
+    nodes = fire.Function(vector).interpolate(mesh.coordinates)
+    centres = fire.Function(vector).interpolate(
+        fire.Function(fire.VectorFunctionSpace(mesh, "DG", 0)).interpolate(
+            fire.SpatialCoordinate(mesh)
+        )
+    )
+    points = nodes.dat.data_ro_with_halos
+    inward = centres.dat.data_ro_with_halos - points
+    return broken, points + 1e-6 * inward
+
+
+def broken_velocity(
+    function_space: fire.FunctionSpace,
+    velocity: Callable[[np.ndarray, np.ndarray], np.ndarray],
+) -> fire.Function:
+    """Sample a material callable element by element.
+
+    Like :func:`nodal_velocity`, in the broken copy of the space (see
+    :func:`broken_nodes`): on a mesh that conforms to an interface the
+    velocity jumps exactly there instead of ramping over the elements that
+    touch it, which keeps the high order of the elements.
+
+    Parameters
+    ----------
+    function_space : firedrake.FunctionSpace
+        Scalar Lagrange-type space (e.g. KMV).
+    velocity : callable
+        ``velocity(z, x)``; for a jump to be sharp it must itself be sharp
+        at the interface (see ``VelocityGrid``'s ``fixed_layer``).
+
+    Returns
+    -------
+    firedrake.Function
+        The property in the broken space.
+    """
+    broken, points = broken_nodes(function_space)
+    c = fire.Function(broken, name="velocity")
     c.dat.data_with_halos[:] = velocity(points[:, 0], points[:, 1])
     return c
 
@@ -299,23 +370,50 @@ class TwoLevelPilot:
     progress_bar : bool, optional
         Show Firedrake's progress bar during the backward propagation of each
         adjoint, on rank 0. Default ``False``.
+    keep_records : bool, optional
+        Keep the receiver records of both levels in the result, for callers
+        that measure the trace error in a norm of their own. Default ``False``.
+    discontinuous_velocity : bool, optional
+        Sample the material element by element
+        (:func:`broken_velocity`), so that it jumps exactly on the interfaces
+        the meshes conform to. ``False`` (the default) samples it at the
+        nodes of the continuous space, where a jump becomes a ramp over the
+        elements that touch it.
+    ensemble : firedrake.Ensemble, optional
+        Shot parallelism: each member of the ensemble propagates the shots
+        ``s`` with ``s % members == member`` (:attr:`local_shots`) on its own
+        processes (``ensemble.comm``), and the results of all the shots are
+        gathered on every member. The number of shots must be a multiple of
+        the number of members. ``None`` (the default) propagates every shot
+        on all the processes.
 
     Raises
     ------
     NotImplementedError
-        If the dictionary selects a PML, whose residual is not localized here.
+        If the dictionary selects a PML, whose residual is not localized
+        here.
+    ValueError
+        If shots cannot be shared equally.
     """
 
-    def __init__(self, dictionary: dict,
-                 velocity: Field | Mapping[str, Field],
-                 window: Window | None = None, dt_fraction: float = 0.5,
-                 accumulate_every: int = 1,
-                 progress_bar: bool = False) -> None:
+    def __init__(
+        self,
+        dictionary: dict,
+        velocity: Field | Mapping[str, Field],
+        window: Window | None = None,
+        dt_fraction: float = 0.5,
+        accumulate_every: int = 1,
+        progress_bar: bool = False,
+        keep_records: bool = False,
+        discontinuous_velocity: bool = False,
+        ensemble: fire.Ensemble | None = None,
+    ) -> None:
         abc = dictionary.get("absorving_boundary_conditions", {})
         if abc.get("status", False) and str(abc.get("abc_type")).lower() == "pml":
             raise NotImplementedError("The adjoint indicator does not support PML.")
         if accumulate_every < 1:
             raise ValueError("accumulate_every must be a positive integer.")
+        self.discontinuous_velocity = discontinuous_velocity
         self.dictionary = copy.deepcopy(dictionary)
         self.velocity = velocity
         self.elastic = isinstance(velocity, Mapping)
@@ -323,10 +421,75 @@ class TwoLevelPilot:
         self.dt_fraction = dt_fraction
         self.accumulate_every = accumulate_every
         self.progress_bar = progress_bar
+        self.keep_records = keep_records
         acquisition = self.dictionary["acquisition"]
         self.sources = [tuple(s) for s in acquisition["source_locations"]]
         self.receivers = np.asarray(acquisition["receiver_locations"], dtype=float)
         self.final_time = float(self.dictionary["time_axis"]["final_time"])
+        self.ensemble = ensemble
+        members = 1 if ensemble is None else ensemble.ensemble_comm.size
+        if self.number_of_shots % members:
+            raise ValueError(
+                f"{self.number_of_shots} shots cannot be shared "
+                f"equally by {members} ensemble members."
+            )
+
+    @property
+    def local_shots(self) -> list[int]:
+        """Shots propagated by this ensemble member.
+
+        Returns
+        -------
+        list of int
+            Every shot without an ensemble; otherwise those of this member.
+        """
+        if self.ensemble is None:
+            return list(range(self.number_of_shots))
+        members = self.ensemble.ensemble_comm.size
+        member = self.ensemble.ensemble_comm.rank
+        return [
+            shot for shot in range(self.number_of_shots) if shot % members == member
+        ]
+
+    def gather_shots(self, values: dict) -> dict:
+        """Share per-shot results between the ensemble members.
+
+        Parameters
+        ----------
+        values : dict
+            Results of the local shots, keyed by shot.
+
+        Returns
+        -------
+        dict
+            Results of every shot, on every member; ``values`` itself without
+            an ensemble.
+        """
+        if self.ensemble is None:
+            return values
+        merged = {}
+        for part in self.ensemble.ensemble_comm.allgather(values):
+            merged.update(part)
+        return dict(sorted(merged.items()))
+
+    def shot_records(self, mesh: fire.MeshGeometry, dt: float) -> dict[int, np.ndarray]:
+        """Propagate every shot, shared by the ensemble members.
+
+        Parameters
+        ----------
+        mesh : firedrake.MeshGeometry
+            Mesh from :meth:`load_meshes`.
+        dt : float
+            Time step (s).
+
+        Returns
+        -------
+        dict of int to numpy.ndarray
+            Record of each shot (see :meth:`shot_record`), on every process.
+        """
+        return self.gather_shots(
+            {shot: self.shot_record(shot, mesh, dt) for shot in self.local_shots}
+        )
 
     @property
     def number_of_shots(self) -> int:
@@ -339,14 +502,17 @@ class TwoLevelPilot:
         """
         return len(self.sources)
 
-    def _wave(self, shot: int, mesh: fire.MeshGeometry | None
-              ) -> AcousticWave | IsotropicWave:
-        """Build the wave of one shot, optionally on a mesh.
+    def _wave(
+        self, shot: int | None, mesh: fire.MeshGeometry | None
+    ) -> AcousticWave | IsotropicWave:
+        """Build the wave of one shot, or of every shot, optionally on a mesh.
 
         Parameters
         ----------
-        shot : int
-            Source index.
+        shot : int or None
+            Source index; ``None`` builds one wave with every source, each
+            propagated on its own, by the ensemble member of
+            :attr:`local_shots`.
         mesh : firedrake.MeshGeometry or None
             Mesh to use; ``None`` leaves the wave without a mesh.
 
@@ -356,30 +522,53 @@ class TwoLevelPilot:
             The wave, with its material set when a mesh is given.
         """
         dictionary = copy.deepcopy(self.dictionary)
-        dictionary["parallelism"] = {"type": "spatial"}
-        dictionary["acquisition"]["source_locations"] = [self.sources[shot]]
+        if self.ensemble is None:
+            dictionary["parallelism"] = {"type": "spatial"}
+        elif shot is None:
+            # One propagation per shot; spyro gives propagation p to member
+            # p % members, the distribution of local_shots.
+            dictionary["parallelism"] = {
+                "type": "custom",
+                "shot_ids_per_propagation": [[s] for s in range(self.number_of_shots)],
+            }
+        else:
+            # One wave per shot on the processes of this member: spyro splits
+            # COMM_WORLD as the ensemble does, one single-shot propagation
+            # per member.
+            members = self.ensemble.ensemble_comm.size
+            dictionary["parallelism"] = {
+                "type": "custom",
+                "shot_ids_per_propagation": [[0]] * members,
+            }
+        dictionary["acquisition"]["source_locations"] = (
+            self.sources if shot is None else [self.sources[shot]]
+        )
         dictionary["acquisition"]["use_vertex_only_mesh"] = True
         dictionary["mesh"] = {**dictionary.get("mesh", {}),
                               "mesh_type": "user_mesh", "mesh_file": None}
         dictionary["time_axis"]["gradient_sampling_frequency"] = 1
         dictionary["time_axis"]["output_frequency"] = 10**9
-        if not self.elastic:
-            wave = AcousticWave(dictionary=dictionary)
-            if mesh is not None:
-                wave.set_mesh(user_mesh=mesh)
-                wave.set_initial_velocity_model(
-                    velocity_model_function=nodal_velocity(wave.function_space,
-                                                           self.velocity))
+        wave = (IsotropicWave if self.elastic else AcousticWave)(dictionary=dictionary)
+        if mesh is None:
             return wave
-        wave = IsotropicWave(dictionary=dictionary)
-        if mesh is not None:
-            wave.set_mesh(user_mesh=mesh)
-            space = create_function_space(mesh, wave.method, wave.degree)
+        wave.set_mesh(user_mesh=mesh)
+        space = (
+            create_function_space(mesh, wave.method, wave.degree)
+            if self.elastic
+            else wave.function_space
+        )
+        material = self.velocity if self.elastic else {"velocity": self.velocity}
+        sample = broken_velocity if self.discontinuous_velocity else nodal_velocity
+        fields = {name: sample(space, values) for name, values in material.items()}
+        if self.elastic:
             wave.input_dictionary["synthetic_data"] = {
-                "type": "object", "real_velocity_file": None,
-                **{name: nodal_velocity(space, values)
-                   for name, values in self.velocity.items()}}
+                "type": "object",
+                "real_velocity_file": None,
+                **fields,
+            }
             wave.initialize_physical_parameters()
+        else:
+            wave.set_initial_velocity_model(velocity_model_function=fields["velocity"])
         return wave
 
     def load_meshes(self, mesh_file: str, levels: int = 0
@@ -478,8 +667,13 @@ class TwoLevelPilot:
         # spyro records the state after each step: sample n is at (n + 1) dt.
         return np.asarray(self.window((np.arange(steps) + 1) * dt, shot), dtype=bool)
 
-    def run(self, mesh_file: str, compute_indicator: bool = False,
-            skip_indicator_below: float | None = None) -> PilotResult:
+    def run(
+        self,
+        mesh_file: str,
+        compute_indicator: bool = False,
+        skip_indicator_below: float | None = None,
+        indicator_shots: Sequence[int] | None = None,
+    ) -> PilotResult:
         """Run the pilot of a mesh.
 
         Parameters
@@ -494,6 +688,12 @@ class TwoLevelPilot:
             skips its adjoint; if the worst shot ends above it, the skipped
             shots are propagated again with the adjoint, so the indicator is
             either complete or absent. ``None`` (the default) never skips.
+        indicator_shots : sequence of int or None, optional
+            Explicit source subset for a selective indicator. All sources run
+            both forwards, so ensemble collectives remain matched, but only
+            this subset runs an adjoint. Other indicator rows are zero and
+            are never repeated. ``None`` preserves the complete-indicator
+            policy of ``skip_indicator_below``.
 
         Returns
         -------
@@ -509,29 +709,93 @@ class TwoLevelPilot:
         result = self._new_result(str(mesh_file), coarse_mesh, fine_mesh)
 
         cells = {}
-        for shot in range(self.number_of_shots):
-            cells[shot] = self._run_shot(shot, coarse_mesh, fine_mesh, result,
-                                         compute_indicator, skip_indicator_below)
+        for shot in self.local_shots:
+            threshold = skip_indicator_below
+            if indicator_shots is not None:
+                threshold = -float("inf") if shot in indicator_shots else float("inf")
+            cells[shot] = self._run_shot(
+                shot, coarse_mesh, fine_mesh, result, compute_indicator, threshold
+            )
+        self._gather_result(result)
         if not compute_indicator:
             return result
+        if indicator_shots is not None:
+            # Use owned DG0 entries, rather than the global dimension, when
+            # a source has more than one spatial process.
+            local_cells = fire.Function(
+                fire.FunctionSpace(fine_mesh, "DG", 0)
+            ).dat.data_ro.size
+            cells = {
+                shot: np.zeros(local_cells) if values is None else values
+                for shot, values in cells.items()
+            }
         skipped = [shot for shot, values in cells.items() if values is None]
-        if skipped and result.worst_trace_error <= skip_indicator_below:
+        any_skipped = (
+            bool(skipped)
+            if self.ensemble is None
+            else self.ensemble.ensemble_comm.allreduce(len(skipped)) > 0
+        )
+        if any_skipped and result.worst_trace_error <= skip_indicator_below:
             # The mesh is accepted: no indicator is needed.
             return result
         for shot in skipped:
             result.repeated_shots.append(shot)
             cells[shot] = self._run_shot(shot, coarse_mesh, fine_mesh, result,
                                          True, None)
+        self._gather_result(result)
 
         space = fire.VectorFunctionSpace(fine_mesh, "DG", 0)
         centroids = fire.Function(space).interpolate(
             fire.SpatialCoordinate(fine_mesh)).dat.data_ro.copy()
-        local = np.array([cells[shot] for shot in range(self.number_of_shots)])
+        local = np.array([cells[shot] for shot in self.local_shots])
         gathered = comm.gather((centroids, local), root=0)
         if comm.rank == 0:
-            result.centroids = np.concatenate([g[0] for g in gathered])
-            result.indicators = np.concatenate([g[1] for g in gathered], axis=1)
+            centroids = np.concatenate([g[0] for g in gathered])
+            member = dict(
+                zip(self.local_shots, np.concatenate([g[1] for g in gathered], axis=1))
+            )
+            if self.ensemble is not None:
+                # Every member has the same mesh on the same number of
+                # processes, hence the same cells in the same order.
+                parts = self.ensemble.ensemble_comm.gather(member, root=0)
+                member = (
+                    {}
+                    if parts is None
+                    else {
+                        shot: values for part in parts for shot, values in part.items()
+                    }
+                )
+            if member:
+                result.centroids = centroids
+                result.indicators = np.array([member[shot] for shot in sorted(member)])
         return result
+
+    def _gather_result(self, result: PilotResult) -> None:
+        """Share the per-shot entries of a result between ensemble members.
+
+        Parameters
+        ----------
+        result : PilotResult
+            Result holding the entries of the local shots.
+
+        Returns
+        -------
+        None
+            ``result`` then holds the entries of every shot.
+        """
+        if self.ensemble is None:
+            return
+        for name in (
+            "trace_errors",
+            "seconds",
+            "identity_ratios",
+            "source_terms",
+            "records",
+        ):
+            setattr(result, name, self.gather_shots(getattr(result, name)))
+        for name in ("adjoint_shots", "repeated_shots"):
+            shots = self.ensemble.ensemble_comm.allgather(getattr(result, name))
+            setattr(result, name, sorted({s for part in shots for s in part}))
 
     def _new_result(self, mesh_file: str, coarse_mesh: fire.MeshGeometry,
                     fine_mesh: fire.MeshGeometry) -> PilotResult:
@@ -611,6 +875,11 @@ class TwoLevelPilot:
         t2 = time.perf_counter()
 
         result.trace_errors[shot] = self._trace_error(coarse, fine, mask)
+        if self.keep_records:
+            result.records[shot] = (
+                np.array(coarse.forward_solution_receivers),
+                np.array(fine.forward_solution_receivers),
+            )
         previous = result.seconds.get(shot, [0.0, 0.0, 0.0])
         result.seconds[shot] = [previous[0] + t2 - t1 - t_adjoint,
                                 previous[1] + t1 - t0, previous[2] + t_adjoint]
@@ -785,7 +1054,10 @@ class TwoLevelPilot:
                 If a step is visited out of order.
             """
             if n != sweep["next"]:
-                raise RuntimeError("The reverse sweep skipped a time step.")
+                raise RuntimeError(
+                    f"The reverse sweep skipped a time step: got {n}, expected "
+                    f"{sweep['next']} of {steps}."
+                )
             sweep["next"] = n - 1
             lam.assign(scale * adjoint)
             if wavelet[n] != 0.0:
@@ -810,11 +1082,18 @@ class TwoLevelPilot:
             if bar is not None:
                 bar.next()
 
-        functional = fine.functional_value
-        backward_wave_propagator(fine,
-                                 adjoint_type=AdjointType.UFL_DERIVED_ADJOINT,
-                                 step_callback=accumulate,
-                                 compute_gradient=False)
+        # The stored wave functional is summed across ensemble members.
+        # The DWR identity of this source needs its local misfit norm.
+        trace_misfit = np.asarray(fine.misfit)
+        functional = (
+            0.5 * float(fine.dt) * float(np.sum(np.trapezoid(trace_misfit**2, axis=0)))
+        )
+        backward_wave_propagator(
+            fine,
+            adjoint_type=AdjointType.UFL_DERIVED_ADJOINT,
+            step_callback=accumulate,
+            compute_gradient=False,
+        )
         if bar is not None:
             bar.finish()
         if sweep["next"] != -1:

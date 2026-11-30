@@ -25,7 +25,10 @@ def damping_profile(wave) -> fire.Function:
         \\gamma_{\\max} = \\frac{3 v_{\\max} \\ln(1/R)}{2L},
 
     with :math:`R` the theoretical reflection of the layer and
-    :math:`v_{\\max}` the largest velocity of the model.
+    :math:`v_{\\max}` the ``reference_velocity`` of the layer, or, without
+    one, the largest velocity of the model. A reference keeps the layer the
+    same for every model, so that an inversion, which differentiates the
+    forms but not this maximum, has the exact derivative.
 
     Parameters
     ----------
@@ -48,11 +51,14 @@ def damping_profile(wave) -> fire.Function:
     z_min = comm.allreduce(float(coordinates[:, 0].min()), op=_min_op())
     x_min = comm.allreduce(float(coordinates[:, 1].min()), op=_min_op())
     x_max = comm.allreduce(float(coordinates[:, 1].max()), op=_max_op())
-    # An elastic wave may carry the velocity as an expression of the Lame
-    # parameters, so it is sampled in the scalar space first.
-    velocity = fire.Function(V).interpolate(wave.c).dat.data_ro
-    v_max = comm.allreduce(float(velocity.max()) if velocity.size else 0.0,
-                           op=_max_op())
+    v_max = wave.damping_layer.get("reference_velocity")
+    if v_max is None:
+        # An elastic wave may carry the velocity as an expression of the Lame
+        # parameters, so it is sampled in the scalar space first.
+        velocity = fire.Function(V).interpolate(wave.c).dat.data_ro
+        v_max = comm.allreduce(
+            float(velocity.max()) if velocity.size else 0.0, op=_max_op()
+        )
     gamma_max = 3.0 * v_max * np.log(1.0 / reflection) / (2.0 * pad)
 
     z, x = fire.SpatialCoordinate(mesh)[0], fire.SpatialCoordinate(mesh)[1]

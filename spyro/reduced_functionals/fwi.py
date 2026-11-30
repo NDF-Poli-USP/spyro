@@ -47,6 +47,8 @@ from ..solvers.checkpointing import CheckpointManager, checkpoint_schedule
 from ..solvers.wave import Wave
 from ..utils.physical_parameters import PhysicalParameters, _as_parameter, as_list
 from ..utils.typing import AbsorbingBCsType, AdjointType, RieszMapType
+from ..utils.utils import get_real_shot_record
+from .data_operators import TraceOperator
 
 
 def _local_functional(wave: Wave) -> float:
@@ -186,8 +188,12 @@ class _Propagation:
         Shots propagated together.
     functional : float
         Misfit of the propagation, on this spatial partition's receivers.
-    misfit : list of firedrake.Function
-        Receiver residual of each time step, the adjoint's source.
+    misfit : list of firedrake.Function or numpy.ndarray
+        Receiver residual of each time step, the adjoint's source: the
+        per-step residual of the forward, or, with a data operator, the
+        array, in the receivers' input order, that injects its misfit.
+    record : numpy.ndarray
+        Receiver record of the propagation, in the receivers' input order.
     final_time : float
         Time the forward ended at.
     states : list of firedrake.Function or None
@@ -198,7 +204,8 @@ class _Propagation:
 
     shots: list[int]
     functional: float
-    misfit: list
+    misfit: list | np.ndarray
+    record: np.ndarray
     final_time: float
     states: list | None
     manager: CheckpointManager | None
@@ -250,6 +257,12 @@ class _UFLMisfit:
         the derivative re-runs each propagation's forward right before its
         reverse sweep: one propagation is held at a time, for one more
         forward per propagation.
+    data_operator : TraceOperator, optional
+        Linear processing :math:`B_s` of the computed and of the observed
+        traces of each shot before they are compared (see
+        :mod:`spyro.reduced_functionals.data_operators`). It replaces the
+        wave's ``misfit_window``, and needs one shot per propagation.
+        ``None`` (the default) compares the traces as recorded.
 
     Attributes
     ----------
@@ -261,6 +274,12 @@ class _UFLMisfit:
         The fields the controls are held in.
     value : float
         The misfit summed over the ensemble, at the wave's model.
+    data_operator : TraceOperator or None
+        The processing of the traces.
+    forwards : int
+        Forward propagations run so far by this ensemble member.
+    adjoints : int
+        Reverse sweeps run so far by this ensemble member.
 
     Raises
     ------
@@ -268,8 +287,9 @@ class _UFLMisfit:
         If the wave uses a PML, whose UFL-derived adjoint is not available
         yet.
     ValueError
-        If the forward is not stored at every time step, or ``storage`` is
-        not ``RAM`` or ``DISK``.
+        If the forward is not stored at every time step, ``storage`` is not
+        ``RAM`` or ``DISK``, or a data operator is given with the wave's
+        ``misfit_window``.
     """
 
     def __init__(
@@ -281,6 +301,7 @@ class _UFLMisfit:
         storage: StorageType | str = StorageType.RAM,
         scratch: str | None = None,
         store_forward: bool = True,
+        data_operator: TraceOperator | None = None,
     ) -> None:
         if wave.abc_type is AbsorbingBCsType.PML:
             raise NotImplementedError(
@@ -292,6 +313,11 @@ class _UFLMisfit:
             raise ValueError(
                 "The UFL-derived adjoint needs every forward step: set "
                 "gradient_sampling_frequency to 1.",
+            )
+        if data_operator is not None and wave.misfit_window is not None:
+            raise ValueError(
+                "A data operator windows the traces itself: give the window "
+                "to the operator instead of the wave's misfit_window.",
             )
         self.wave = wave
         self.names = list(wave.physical_parameters.select(control_parameters))
@@ -306,6 +332,9 @@ class _UFLMisfit:
         )
         self._scratch = scratch
         self._store_forward = bool(store_forward)
+        self.data_operator = data_operator
+        self.forwards = 0
+        self.adjoints = 0
         self._propagations: list[_Propagation] = []
         # Where the last evaluation was made: the derivative is taken there.
         self._evaluated: PhysicalParameters | None = None
@@ -355,6 +384,15 @@ class _UFLMisfit:
                 propagation.manager.close()
         self._propagations = []
 
+    @property
+    def records(self) -> dict[tuple[int, ...], np.ndarray]:
+        """Dict: Receiver record of each propagation of the last evaluation.
+
+        Keyed by the shots propagated together, in the receivers' input
+        order; only this ensemble member's propagations.
+        """
+        return {tuple(p.shots): p.record for p in self._propagations}
+
     def _propagate(self, shots: list[int], store: bool) -> _Propagation:
         """Run the forward of one propagation from rest.
 
@@ -370,8 +408,19 @@ class _UFLMisfit:
         _Propagation
             The propagation, holding its residual and, when stored, its
             forward.
+
+        Raises
+        ------
+        ValueError
+            If a data operator is to process several shots propagated
+            together.
         """
         wave = self.wave
+        if self.data_operator is not None and len(shots) != 1:
+            raise ValueError(
+                "A data operator processes the traces of one shot: propagate "
+                f"one shot at a time, not {list(shots)} together.",
+            )
         # The time-stepping registers are shared by the propagations and the
         # adjoint, so a propagation starts by zeroing them.
         wave.reset_adjoint_state()
@@ -382,10 +431,24 @@ class _UFLMisfit:
             scratch=self._scratch,
         )
         wave.wave_propagator(source_nums=shots)
+        self.forwards += 1
+        record = np.array(wave.forward_solution_receivers)
+        if self.data_operator is None:
+            functional, misfit = _local_functional(wave), wave.misfit
+        else:
+            # The traces are gathered in input order on every process, so
+            # the misfit of the record is already this member's total.
+            functional, misfit = self.data_operator.misfit(
+                record,
+                np.asarray(get_real_shot_record(wave), dtype=float),
+                float(wave.dt),
+                shots[0],
+            )
         propagation = _Propagation(
             shots=list(shots),
-            functional=_local_functional(wave),
-            misfit=wave.misfit,
+            functional=functional,
+            misfit=misfit,
+            record=record,
             final_time=wave.current_time,
             states=wave.forward_solution,
             manager=wave.checkpoint_manager,
@@ -473,6 +536,7 @@ class _UFLMisfit:
                 riesz_map=RieszMapType.l2,
                 checkpoint_manager=propagation.manager,
             )
+            self.adjoints += 1
             # The reverse sweep consumed the stored states, or closed the
             # checkpoint manager.
             propagation.states = None
@@ -720,9 +784,9 @@ class FWIReducedFunctional(AbstractReducedFunctional):
             ``AUTOMATED_ADJOINT`` or ``UFL_DERIVED_ADJOINT``.
         **settings
             For the UFL-derived adjoint: ``control_parameters``,
-            ``checkpointing``, ``snapshots``, ``storage``, ``scratch`` and
-            ``store_forward``, documented by :class:`_UFLMisfit`. The
-            automated adjoint takes none here.
+            ``checkpointing``, ``snapshots``, ``storage``, ``scratch``,
+            ``store_forward`` and ``data_operator``, documented by
+            :class:`_UFLMisfit`. The automated adjoint takes none here.
 
         Returns
         -------
@@ -751,6 +815,15 @@ class FWIReducedFunctional(AbstractReducedFunctional):
                 f"takes {sorted(cls.settings(adjoint_type))}.",
             )
         return cls(_UFLMisfit(wave, **settings))
+
+    @property
+    def misfit(self) -> _TapeMisfit | _UFLMisfit:
+        """The misfit and how it is differentiated, shared with the partials.
+
+        Under the UFL-derived adjoint it holds the wave, the receiver records
+        of the last evaluation and the number of propagations run.
+        """
+        return self._misfit
 
     @cached_property
     def _functional(self) -> AbstractReducedFunctional:

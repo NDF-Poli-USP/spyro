@@ -2,7 +2,7 @@ from firedrake import (Constant, ds, TestFunction, TrialFunction)
 from spyro.utils.typing import WaveType
 
 #: Boundary markers in spyro's convention (:func:`spyro.meshing.rectangle_mesh`
-#: and :mod:`spyro.adaptivity.mesh_generation`): the top ``z = 0`` is 1, the
+#: and :func:`femwavemesh.generate_mesh`): the top ``z = 0`` is 1, the
 #: bottom 2, ``x_min`` 3, ``x_max`` 4, ``y_min`` 5 and ``y_max`` 6.
 TOP, BOTTOM, X_MIN, X_MAX, Y_MIN, Y_MAX = 1, 2, 3, 4, 5, 6
 

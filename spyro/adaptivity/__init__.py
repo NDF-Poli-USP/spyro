@@ -2,28 +2,32 @@
 
 Three strategies choose the next mesh of the loop: uniform cells per
 wavelength (``cpw``), the smoothed velocity gradient (``gradient``) and the
-dual-weighted residual of the trace error computed with spyro's automated
+dual-weighted residual of the trace error computed with spyro's UFL-derived
 adjoint (``adjoint``). See :mod:`spyro.adaptivity.automatic_loop`.
+
+:mod:`spyro.adaptivity.fwi_loop` uses the same pilot to update the wave mesh
+during an acoustic or elastic FWI whose controls live on a fixed parameter
+grid, minimizing spyro's
+:class:`~spyro.reduced_functionals.FWIReducedFunctional`.
+
+The meshes, their size laws and their KMV counts come from the femwavemesh
+library, imported from it directly.
 """
 
-from .mesh_generation import (RectangularDomain, generate_mesh,
-                              read_triangulation, local_mesh_size,
-                              count_kmv_dofs)
-from .size_fields import (VelocityGrid, AdaptiveSizeField, gradient_density,
-                          adjoint_density, size_perturbation)
-from .pilot import TwoLevelPilot, PilotResult
+from .automatic_loop import AdaptationStrategy, AutomaticMeshAdaptation, LoopParameters
+from .fwi_loop import MeshAdaptiveFWI, MeshPolicy, Stage
+from .pilot import PilotResult, TwoLevelPilot
+from .size_fields import adjoint_density, gradient_density
 
 __all__ = [
-    "RectangularDomain",
-    "generate_mesh",
-    "read_triangulation",
-    "local_mesh_size",
-    "count_kmv_dofs",
-    "VelocityGrid",
-    "AdaptiveSizeField",
-    "gradient_density",
-    "adjoint_density",
-    "size_perturbation",
-    "TwoLevelPilot",
+    "AdaptationStrategy",
+    "AutomaticMeshAdaptation",
+    "LoopParameters",
+    "MeshAdaptiveFWI",
+    "MeshPolicy",
     "PilotResult",
+    "Stage",
+    "TwoLevelPilot",
+    "adjoint_density",
+    "gradient_density",
 ]

@@ -53,13 +53,22 @@ from typing import TypeVar
 import numpy as np
 import firedrake as fire
 from mpi4py import MPI
+from femwavemesh import (
+    AdaptiveSizeField,
+    RectangularDomain,
+    VelocityGrid,
+    count_kmv_dofs,
+    cpw_size,
+    dof_calibration,
+    fit_to_budget,
+    generate_mesh,
+    local_mesh_size,
+    read_triangulation,
+    size_perturbation,
+)
 
-from .mesh_generation import (RectangularDomain, count_kmv_dofs,
-                              generate_mesh, local_mesh_size,
-                              read_triangulation)
 from .pilot import PilotResult, TwoLevelPilot
-from .size_fields import (AdaptiveSizeField, VelocityGrid, adjoint_density,
-                          gradient_density, size_perturbation)
+from .size_fields import adjoint_density, gradient_density
 
 
 T = TypeVar("T")
@@ -120,7 +129,7 @@ class LoopParameters:
     seed : int, optional
         Mesh replica. Seed 0 uses the size fields as they are; a seed
         :math:`s > 0` multiplies every size field by the smooth random factor
-        of :func:`~spyro.adaptivity.size_fields.size_perturbation`, the same
+        of :func:`femwavemesh.size_perturbation`, the same
         for every strategy, and is also gmsh's random seed. Default ``0``.
     size_perturbation : float, optional
         Standard deviation of that factor. Default ``0.03``.
@@ -287,10 +296,21 @@ class AutomaticMeshAdaptation:
             if not path.exists():
                 spacing = self.parameters.grid_spacing
                 size = VelocityGrid(
-                    self.grid_velocity * self.size_factor / (cpw * self.frequency),
-                    self.z[0], self.x[0], spacing, spacing)
-                generate_mesh(path, self.domain, size, self.conforming_depths,
-                              seed=self.parameters.seed)
+                    cpw_size(
+                        self.grid_velocity * self.size_factor, cpw, self.frequency
+                    ),
+                    self.z[0],
+                    self.x[0],
+                    spacing,
+                    spacing,
+                )
+                generate_mesh(
+                    path,
+                    self.domain,
+                    size,
+                    self.conforming_depths,
+                    seed=self.parameters.seed,
+                )
             return path, self._dofs(path)
 
         return self._on_root(build)
@@ -334,19 +354,37 @@ class AutomaticMeshAdaptation:
             field.set_floor(self.grid_velocity, self.frequency, equivalent_cpw,
                             p.cmax_ratio)
             # DOFs per unit of sum(h^-2) area, measured on the current mesh.
-            calibration = (self.components * count_kmv_dofs(triangles, self.degree)
-                           / float((current_size ** -2).sum() * p.grid_spacing**2))
-            scale = field.scale_for(target / calibration)
-            dofs = 0
-            for _ in range(6):
-                field.set_scale(scale)
-                generate_mesh(path, self.domain, field.grid.scaled(self.size_factor),
-                              self.conforming_depths, seed=p.seed)
-                dofs = self._dofs(path)
-                if abs(dofs / target - 1.0) <= p.dof_tolerance:
-                    break
-                scale *= math.sqrt(dofs / target)
-            return path, dofs
+            calibration = dof_calibration(
+                self.components * count_kmv_dofs(triangles, self.degree),
+                current_size,
+                p.grid_spacing,
+            )
+
+            def mesh(law: AdaptiveSizeField) -> int:
+                """Generate the mesh of the law and count its DOFs.
+
+                Parameters
+                ----------
+                law : femwavemesh.AdaptiveSizeField
+                    The law at the scale being tried.
+
+                Returns
+                -------
+                int
+                    Degrees of freedom of the mesh.
+                """
+                generate_mesh(
+                    path,
+                    self.domain,
+                    law.grid.scaled(self.size_factor),
+                    self.conforming_depths,
+                    seed=p.seed,
+                )
+                return self._dofs(path)
+
+            return path, fit_to_budget(
+                field, target, calibration, mesh, p.dof_tolerance
+            )
 
         return self._on_root(build)
 
