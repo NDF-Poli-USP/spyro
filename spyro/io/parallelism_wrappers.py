@@ -263,6 +263,33 @@ def is_owner(ens_comm, rank):
     return owner
 
 
+def local_propagations(wave) -> list[list[int]]:
+    """Return the shots of each propagation this ensemble member runs.
+
+    The same distribution :func:`ensemble_propagator` applies: under spatial
+    parallelism with several sources, every source is a propagation of its
+    own on the single member; otherwise each member runs the propagations
+    it owns.
+
+    Parameters
+    ----------
+    wave : Wave
+        Wave whose shots are distributed.
+
+    Returns
+    -------
+    list of list of int
+        The shots of each propagation, in the order they are run.
+    """
+    if wave.parallelism_type == "spatial" and wave.number_of_sources > 1:
+        return [[snum] for snum in range(wave.number_of_sources)]
+    return [
+        shots
+        for propagation_id, shots in enumerate(wave.shot_ids_per_propagation)
+        if is_owner(wave.comm, propagation_id)
+    ]
+
+
 def delete_tmp_files(wave):
     """Delete temporary numpy files associated with a wave object."""
     str_id = f"*{wave.random_id_string}.npy"
@@ -284,9 +311,17 @@ def ensemble_propagator(func):
     wrapper : callable
         A decorator function that wraps the original propagator function with
         ensemble parallelism logic.
+
+    Notes
+    -----
+    Shots named by the caller through ``source_nums`` are propagated as they
+    are, on the calling ensemble member alone: which member propagates what
+    is then the caller's business, see :func:`local_propagations`.
     """
 
     def wrapper(*args, **kwargs):
+        if kwargs.get("source_nums") is not None:
+            return func(*args, **kwargs)
         if args[0].parallelism_type != "spatial" or args[0].number_of_sources == 1:
             shot_ids_per_propagation_list = args[0].shot_ids_per_propagation
             _comm = args[0].comm

@@ -3,6 +3,7 @@ import numpy as np
 import ufl
 
 from . import helpers
+from .checkpointing import CheckpointManager, assign_state, function_state
 from .. import utils
 from ..utils.typing import FunctionalEvaluationMode, AdjointType, AbsorbingBCsType
 
@@ -26,23 +27,27 @@ def _propagate_forward_central_difference(wave, source_ids):
     None
         The solver state, receiver data and functional are updated in place.
     """
+    rhs_forcing = None
     if wave.sources is not None:
         wave.sources.current_sources = source_ids
         rhs_forcing = fire.Cofunction(wave.function_space.dual())
 
     adjoint_type = wave.adjoint_type
 
-    wave.field_logger.start_logging(source_ids)
+    wave.simulation_logger.start_logging(source_ids)
     wave.comm.comm.barrier()
 
     functional_mode = wave.functional_evaluation_mode
     compute_functional = functional_mode is not None
 
     t = wave.current_time
-    nt = int(wave.final_time / wave.dt) + 1  # number of timesteps
+    nt = wave.number_of_timesteps
     usol = None
     store_mixed_forward_state = False
-    if wave.store_forward_time_steps:
+    # A checkpoint schedule replaces the stored wavefield: the reverse sweep
+    # takes its states from the checkpoint manager instead.
+    store_states = wave.store_forward_time_steps and wave.checkpoint_schedule is None
+    if store_states:
         # A PML forward residual pairs the whole mixed state, so the UFL-derived
         # adjoint needs the mixed snapshots rather than the pressure alone.
         if (
@@ -57,36 +62,22 @@ def _propagate_forward_central_difference(wave, source_ids):
         # instability check below) no longer has to first allocate the whole
         # nt-step wavefield, which for fine meshes/small dt is many GB.
         usol = []
-    source_cof = None
     interpolate_receivers = None
-    master_source_W = None
-    if wave.sources is not None and wave.use_vertex_only_mesh:
-        # source_cof is a cofunction that represents a point source,
-        # being one at a point and zero elsewhere.
-        source_cof = wave.sources.source_cofunction()
-
+    if wave.use_vertex_only_mesh:
         if wave.abc_type == AbsorbingBCsType.PML:
             pressure_expr = fire.split(wave.X_n)[0]
         else:
             pressure_expr = wave.u_n
         interpolate_receivers = wave.receivers.receiver_interpolator(
             pressure_expr)
-        if (
-            wave.abc_type == AbsorbingBCsType.PML
-            and wave.source_function is not None
-        ):
-            master_source_W = fire.Cofunction(
-                wave.source_function.function_space()
-            )
-            master_source_W.sub(0).assign(source_cof)
+    if wave.point_source_in_form:
+        # Only the time function of the source changes from one step to the
+        # next, so the tape records a scalar per step for it.
+        wave.sources.update_spatial_function(wave.solver_parameters)
 
     usol_recv = []
     receiver_array = None
     receiver_buffer = None
-    # Reused accumulator for the point-source cofunction, so the per-timestep
-    # source assembly writes into an existing tensor instead of allocating a
-    # fresh Cofunction on every step.
-    source_buffer = None
     save_step = 0
     real_shot_record = None
     if compute_functional:
@@ -102,41 +93,33 @@ def _propagate_forward_central_difference(wave, source_ids):
         # fresh one, sized by this loop's ``nt``.
         wave.automated_adjoint.start_recording(total_steps=nt)
 
-    for step in range(nt):
-        # Basic way of applying sources
-        wave.update_source_expression(t)
+    stepper = CentralDifferenceStep(wave, nt, rhs_forcing)
+    if wave.checkpoint_schedule is not None:
+        if adjoint_type is AdjointType.AUTOMATED_ADJOINT:
+            raise ValueError(
+                "Wave.enable_checkpointing configures the UFL-derived "
+                "adjoint, which records no tape. The automated adjoint "
+                "checkpoints its tape itself: pass checkpointing=True to "
+                "enable_automated_adjoint instead.",
+            )
+        schedule = wave.checkpoint_schedule
+        if callable(schedule):
+            # A schedule is consumed as it executes, so a factory gives each
+            # propagation a fresh one, sized by this loop's ``nt``.
+            schedule = schedule(nt)
+        if wave.checkpoint_manager is not None:
+            wave.checkpoint_manager.close()
+        wave.checkpoint_manager = CheckpointManager(
+            stepper, schedule, wave.checkpoint_scratch
+        )
+        steps = wave.checkpoint_manager.record_forward()
+    else:
+        steps = range(nt)
 
-        if wave.sources is not None:
-            if wave.use_vertex_only_mesh:
-                if master_source_W is not None:
-                    wave.source_function.assign(
-                        wave.sources.wavelet[step] * master_source_W
-                    )
-                else:
-                    if source_buffer is None:
-                        source_buffer = fire.assemble(
-                            wave.sources.wavelet[step] * source_cof)
-                    else:
-                        fire.assemble(
-                            wave.sources.wavelet[step] * source_cof,
-                            tensor=source_buffer)
-                    wave.rhs_no_pml_source().assign(source_buffer)
-            else:
-                wave.rhs_no_pml_source().assign(
-                    wave.sources.apply_source(rhs_forcing, step))
-
-        wave.solver.solve()
-
-        # The time step has to close right after the solve: closing it after
-        # the state rotation below makes the solve output look disposable, and
-        # its checkpoint is dropped. The final step is closed by pyadjoint
-        # itself when taping ends, hence ``nt - 1``.
-        if adjoint_type == AdjointType.AUTOMATED_ADJOINT and step < nt - 1:
-            wave.automated_adjoint.end_timestep()
-
-        wave.prev_vstate = wave.vstate
-        wave.vstate = wave.next_vstate
-
+    for step in steps:
+        # Sample the receivers before the solve, while the current state still
+        # holds the solution at `step * dt`, so that row `step` of the record
+        # matches `wave.time_vector[step]`.
         if wave.use_vertex_only_mesh:
             if receiver_buffer is None:
                 receiver_buffer = fire.assemble(interpolate_receivers)
@@ -150,10 +133,11 @@ def _propagate_forward_central_difference(wave, source_ids):
         else:
             usol_recv.append(wave.get_forward_solution_receivers())
 
-        if (
-            wave.store_forward_time_steps
-            and step % wave.gradient_sampling_frequency == 0
-        ):
+        stepper.advance(step)
+        if wave.checkpoint_observer is not None:
+            wave.checkpoint_observer(step, wave.get_function())
+
+        if store_states and step % wave.gradient_sampling_frequency == 0:
             if store_mixed_forward_state:
                 snapshot = fire.Function(
                     wave.mixed_function_space, name=wave.get_function_name()
@@ -172,7 +156,7 @@ def _propagate_forward_central_difference(wave, source_ids):
                 fire.norm(wave.get_function()) < 1
             ), "Numerical instability. Try reducing dt or building the " \
                "mesh differently"
-            wave.field_logger.log(t)
+            wave.simulation_logger.log(t)
             helpers.display_progress(wave.comm, t)
 
         if functional_mode is FunctionalEvaluationMode.PER_TIMESTEP:
@@ -246,7 +230,7 @@ def _propagate_forward_central_difference(wave, source_ids):
     else:
         wave.functional_value = None
 
-    wave.field_logger.stop_logging()
+    wave.simulation_logger.stop_logging()
 
 
 def _windowed(wave, misfit_step, step):
@@ -296,3 +280,129 @@ def _per_component(weights, record: np.ndarray) -> np.ndarray:
     """
     weights = np.asarray(weights, dtype=float)
     return weights.reshape(weights.shape + (1,) * (np.ndim(record) - weights.ndim))
+
+
+class CentralDifferenceStep:
+    """One step of the central-difference forward, replayable from a pair.
+
+    The source, the solve and the rotation of the state registers are the
+    whole of a forward step; observing it (receivers, functional, output) is
+    left to the loop of :func:`_propagate_forward_central_difference`. That is
+    what lets a :class:`~spyro.solvers.checkpointing.CheckpointManager`
+    recompute steps during the reverse sweep without observing them twice.
+
+    Parameters
+    ----------
+    wave : Wave
+        Built forward solver.
+    nsteps : int
+        Number of advances.
+    rhs_forcing : firedrake.Cofunction or None
+        Point-source workspace for sources not in the variational form.
+
+    Raises
+    ------
+    NotImplementedError
+        If a checkpoint schedule is set on a wave whose absorbing boundary
+        reads a third, older state, which a restart pair does not hold.
+    """
+
+    def __init__(
+        self,
+        wave: object,
+        nsteps: int,
+        rhs_forcing: fire.Cofunction | None,
+    ) -> None:
+        self.wave = wave
+        self.nsteps = nsteps
+        self.initial_time = wave.current_time
+        self.rhs_forcing = rhs_forcing
+        self.initial_next_state = None
+        if wave.checkpoint_schedule is not None:
+            # The solver may solve for a correction around the value its
+            # output register holds, so a replay of step zero must find the
+            # register as the first forward did.
+            self.initial_next_state = function_state(wave.next_vstate)
+            # A third old state is used only by some local ABC
+            # discretizations. It cannot be silently omitted from a two-state
+            # checkpoint.
+            if wave.abc_type is AbsorbingBCsType.NRBC:
+                nrbc = wave.input_dictionary.get(
+                    "absorving_boundary_conditions", {}
+                ).get("nrbc")
+                if nrbc is not None:
+                    raise NotImplementedError(
+                        "Checkpoint replay currently supports damping without "
+                        "local NRBC.",
+                    )
+
+    def capture(self) -> tuple:
+        """Copy the complete leapfrog restart pair.
+
+        Returns
+        -------
+        tuple
+            Previous and current full states.
+        """
+        return function_state(self.wave.prev_vstate), function_state(self.wave.vstate)
+
+    def restore(self, n: int, pair: tuple) -> None:
+        """Restore the complete forward pair.
+
+        Parameters
+        ----------
+        n : int
+            Step to resume.
+        pair : tuple
+            Complete previous and current states.
+
+        Raises
+        ------
+        RuntimeError
+            If step zero is restored without the output register the first
+            forward started from.
+        """
+        assign_state(self.wave.prev_vstate, pair[0])
+        assign_state(self.wave.vstate, pair[1])
+        # LinearVariationalSolver can solve a correction around the existing
+        # output. In the original loop that register equals the current state
+        # after each rotation. A stale future output changes rounding on
+        # replay.
+        next_state = pair[1] if n else self.initial_next_state
+        if next_state is None:
+            raise RuntimeError(
+                "Restoring step zero requires an enabled checkpoint trajectory."
+            )
+        assign_state(self.wave.next_vstate, next_state)
+
+    def advance(self, n: int) -> None:
+        """Apply one original forward step without observation side effects.
+
+        Parameters
+        ----------
+        n : int
+            Forward step index, used for the source wavelet and time
+            expression.
+        """
+        wave = self.wave
+        # The time the original loop hands the source at step ``n``.
+        t = self.initial_time if n == 0 else (n - 1) * float(wave.dt)
+        wave.update_source_expression(t)
+        if wave.point_source_in_form:
+            wave.sources.update_time_function(n)
+        elif wave.sources is not None:
+            wave.rhs_no_pml_source().assign(
+                wave.sources.apply_source(self.rhs_forcing, n)
+            )
+        wave.solver.solve()
+        # The time step has to close right after the solve: closing it after
+        # the state rotation below makes the solve output look disposable,
+        # and its checkpoint is dropped. The final step is closed by
+        # pyadjoint itself when taping ends, hence ``nsteps - 1``.
+        if (
+            wave.adjoint_type == AdjointType.AUTOMATED_ADJOINT
+            and n < self.nsteps - 1
+        ):
+            wave.automated_adjoint.end_timestep()
+        wave.prev_vstate = wave.vstate
+        wave.vstate = wave.next_vstate

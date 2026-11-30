@@ -1,6 +1,5 @@
 import firedrake as fire
 import warnings
-import inspect
 from enum import Enum
 from scipy.optimize import minimize as scipy_minimize
 from mpi4py import MPI
@@ -263,9 +262,9 @@ class FullWaveformInversion:
 
     By default, the inversion driver uses :class:`AcousticWave`. The driver is
     composed around a wave solver, so which media it inverts follows from
-    which of them can be differentiated: an acoustic medium either way, and an
-    isotropic elastic one through the automated adjoint, which is the only
-    adjoint written for it.
+    which of them can be differentiated: an acoustic medium by any adjoint,
+    and an isotropic elastic one by the automated adjoint or the UFL-derived
+    one.
 
     Methods
     -------
@@ -290,12 +289,14 @@ class FullWaveformInversion:
     get_functional(c=None)
         Compute the objective functional.
     get_gradient(c=None, save=True, calculate_functional=True)
-        Compute the acoustic adjoint gradient.
+        Compute the adjoint gradient.
     return_functional_and_gradient(c)
         Return the functional and flattened gradient for scipy optimizers.
+    reduced_functional(adjoint_type=None, active=None, **adjoint_options)
+        Return the misfit as a reduced functional of the controls, for TAO.
     run_fwi(**kwargs)
         Run full waveform inversion with scipy L-BFGS-B, or with PETSc TAO
-        when the automated adjoint is enabled.
+        under the automated or the UFL-derived adjoint.
     run_fwi_rol(**kwargs)
         Run the deprecated ROL-based inversion path.
 
@@ -318,8 +319,8 @@ class FullWaveformInversion:
 
     Adjoint types
     -------------
-    The gradient driving the optimization comes from one of two adjoints, and
-    which one is used decides how ``run_fwi()`` is run:
+    The gradient driving the optimization comes from one of three adjoints,
+    and which one is used decides how ``run_fwi()`` is run:
 
     Implemented adjoint (the default, acoustic only)
         The hand-written adjoint solver. Every optimizer iterate re-runs the
@@ -329,11 +330,32 @@ class FullWaveformInversion:
     Automated adjoint
         Algorithmic differentiation through :mod:`firedrake.adjoint`, asked
         for with ``run_fwi(adjoint_type=...)``. The forward solve is recorded
-        on
-        a pyadjoint tape *once*; the resulting reduced functional replays it
-        for every new control, so the driver does not re-run the forward solve
-        itself. The controls stay ``Function``\\ s and the optimization is done
-        by PETSc TAO.
+        on a pyadjoint tape *once*; the resulting reduced functional replays
+        it for every new control, so the driver does not re-run the forward
+        solve itself.
+    UFL-derived adjoint
+        The discrete adjoint derived by UFL differentiation of the forward
+        residual, also asked for with ``run_fwi(adjoint_type=...)``. No tape
+        is recorded: every evaluation re-runs the forward, and the derivative
+        integrates that adjoint backwards from the stored, or checkpointed,
+        forward states.
+
+    The automated and the UFL-derived adjoints differentiate the same
+    :class:`~spyro.reduced_functionals.FWIReducedFunctional`, which
+    :meth:`reduced_functional` returns, so the controls stay ``Function``\\ s
+    and the optimization is done by PETSc TAO in both, with the same bounds,
+    stages, ensemble reduction and checkpointing settings:
+
+    ====================  =========  ===========  ======  ====================
+    ``adjoint_type``      optimizer  media        stages  checkpointing
+    ====================  =========  ===========  ======  ====================
+    ``IMPLEMENTED``       L-BFGS-B   acoustic     no      no
+    ``AUTOMATED``         TAO        acoustic,    yes     tape schedule
+                                     elastic
+    ``UFL_DERIVED``       TAO        acoustic,    yes     forward replay
+                                     elastic,
+                                     no PML
+    ====================  =========  ===========  ======  ====================
 
     Controls
     --------
@@ -373,6 +395,13 @@ class FullWaveformInversion:
         "tao_options",
         "vmax",
         "vmin",
+    })
+
+    # The adjoints differentiating an FWIReducedFunctional, which run_fwi
+    # hands to TAO. The others run the L-BFGS-B path.
+    _TAO_ADJOINTS: frozenset[AdjointType] = frozenset({
+        AdjointType.AUTOMATED_ADJOINT,
+        AdjointType.UFL_DERIVED_ADJOINT,
     })
 
     def __init__(self, dictionary=None, comm=None, wave_class=AcousticWave, wave=None):
@@ -1149,6 +1178,43 @@ class FullWaveformInversion:
         ValueError
             If no guess control has been configured.
         """
+        self._prepare_wave(c)
+        if self.wave.adjoint_type == AdjointType.IMPLEMENTED_ADJOINT:
+            self.wave.enable_implemented_adjoint()
+        self.wave.forward_solve()
+
+        current_control = self.control_parameters
+        SpyroEnsemble.write_vtk(
+            f"control_{self.current_iteration}.pvd", *as_list(current_control)
+        )
+        np.save(
+            f"control{self.comm.ensemble_comm.rank}_{self.comm.comm.rank}",
+            self._flatten_control(current_control),
+        )
+
+    def _prepare_wave(self, c: np.ndarray | None = None) -> None:
+        """Bring the solver to the inversion's controls, ready to propagate.
+
+        The mesh, the adjoint the inversion differentiates with, the control
+        values and the observed data: everything a forward solve at the
+        current controls needs from the driver, short of running it.
+
+        Parameters
+        ----------
+        c : array_like, optional
+            Control parameter values, as a flat vector of degrees of freedom.
+            Defaults to the controls already configured.
+
+        Returns
+        -------
+        None
+            The solver is updated in place.
+
+        Raises
+        ------
+        ValueError
+            If no guess control has been configured.
+        """
         if self.wave.mesh is None and self.guess_mesh is not None:
             self.wave.set_mesh(user_mesh=self.guess_mesh, input_mesh_parameters={})
 
@@ -1159,18 +1225,23 @@ class FullWaveformInversion:
         # input dictionary rather than from a setter.
         if (
             self.adjoint_type == AdjointType.AUTOMATED_ADJOINT
-            and self.wave.automated_adjoint is None
+            and self.wave.adjoint_type is not AdjointType.AUTOMATED_ADJOINT
         ):
-            self.wave.enable_automated_adjoint(**self._adjoint_options)
-            # What is differentiated is what is inverted for, and in the same
-            # order: the optimizer hands its iterates back positionally,
-            # matched against the tape's controls. Taking the selection from
-            # the adjoint rather than trusting the two to agree is what keeps
-            # the density of an elastic inversion from being written into its
-            # p-wave velocity.
-            self._control_parameters = self.wave.physical_parameters.copy(
-                self.wave.automated_adjoint.control_parameter_names,
+            self._enable_automated_adjoint()
+        elif self.adjoint_type is AdjointType.UFL_DERIVED_ADJOINT:
+            # The same selection, made the same way, for the adjoint derived
+            # from the forward residual. Nothing is recorded, so it is made
+            # again at every solve, from the settings in force.
+            selected = list(
+                self._physical_parameters_of(self.wave).select(
+                    self._adjoint_options.get("control_parameters"),
+                )
             )
+            self.wave.enable_implemented_adjoint(
+                adjoint_type=AdjointType.UFL_DERIVED_ADJOINT,
+                control_parameters=selected,
+            )
+            self._control_parameters = self.wave.physical_parameters.copy(selected)
 
         if c is not None:
             updated_control = self._rebuild_control_from_vector(
@@ -1184,18 +1255,189 @@ class FullWaveformInversion:
             raise ValueError("No guess control parameter has been configured.")
 
         self._sync_wave_real_shot_record()
-        if self.wave.adjoint_type == AdjointType.IMPLEMENTED_ADJOINT:
-            self.wave.enable_implemented_adjoint()
-        self.wave.forward_solve()
 
-        current_control = self.control_parameters
-        SpyroEnsemble.write_vtk(
-            f"control_{self.current_iteration}.pvd", *as_list(current_control)
+    def _enable_automated_adjoint(self) -> None:
+        """Enable the automated adjoint with the settings in force.
+
+        Returns
+        -------
+        None
+            The solver is configured, and the controls are taken from the
+            adjoint's selection.
+        """
+        self.wave.enable_automated_adjoint(**self._adjoint_options)
+        # What is differentiated is what is inverted for, and in the same
+        # order: the optimizer hands its iterates back positionally, matched
+        # against the tape's controls. Taking the selection from the adjoint
+        # rather than trusting the two to agree is what keeps the density of
+        # an elastic inversion from being written into its p-wave velocity.
+        self._control_parameters = self.wave.physical_parameters.copy(
+            self.wave.automated_adjoint.control_parameter_names,
         )
-        np.save(
-            f"control{self.comm.ensemble_comm.rank}_{self.comm.comm.rank}",
-            self._flatten_control(current_control),
-        )
+
+    def _checked_adjoint_options(
+        self, adjoint_type: AdjointType, options: dict | None
+    ) -> dict:
+        """Return adjoint settings, checked against the adjoint they configure.
+
+        Parameters
+        ----------
+        adjoint_type : AdjointType
+            The adjoint the settings are for.
+        options : dict or None
+            The settings.
+
+        Returns
+        -------
+        dict
+            A copy of the settings.
+
+        Raises
+        ------
+        ValueError
+            If there are settings for an adjoint that takes none, or a name
+            is not one of the adjoint's settings.
+        """
+        from ..reduced_functionals import FWIReducedFunctional
+
+        options = dict(options or {})
+        if not options:
+            return options
+        if adjoint_type not in self._TAO_ADJOINTS:
+            raise ValueError(
+                "adjoint_options configures the automated adjoint or the "
+                "UFL-derived one, so it needs "
+                "adjoint_type=AdjointType.AUTOMATED_ADJOINT or "
+                f"AdjointType.UFL_DERIVED_ADJOINT. Received {adjoint_type}.",
+            )
+        accepted = FWIReducedFunctional.settings(adjoint_type)
+        unknown = sorted(set(options) - accepted)
+        if unknown:
+            raise ValueError(
+                f"{unknown} are not settings of {adjoint_type.name}, which "
+                f"takes {sorted(accepted)}.",
+            )
+        return options
+
+    def _check_medium_has_adjoint(self) -> None:
+        """Refuse an adjoint that is not written for the inversion's medium.
+
+        Raises
+        ------
+        NotImplementedError
+            If a medium other than an acoustic one is to be differentiated by
+            the hand-derived adjoint.
+        """
+        if (
+            self.adjoint_type not in self._TAO_ADJOINTS
+            and self.wave_type is not WaveType.ISOTROPIC_ACOUSTIC
+        ):
+            raise NotImplementedError(
+                f"{self.wave_type.name} inversion needs "
+                "adjoint_type=AdjointType.UFL_DERIVED_ADJOINT or "
+                "adjoint_type=AdjointType.AUTOMATED_ADJOINT. The "
+                "hand-implemented adjoint, and the L-BFGS-B path built on "
+                "it, are only written for acoustic media.",
+            )
+
+    def reduced_functional(
+        self,
+        adjoint_type: AdjointType | None = None,
+        active: object = None,
+        **adjoint_options: object,
+    ) -> object:
+        """Return the misfit as a reduced functional of the controls.
+
+        This is what :meth:`run_fwi` optimizes with TAO, and it can be
+        optimized, tested or differentiated directly::
+
+            rf = fwi.reduced_functional(
+                adjoint_type=AdjointType.UFL_DERIVED_ADJOINT,
+                checkpointing=True, snapshots=20,
+            )
+            rf_vs = rf.partial([ElasticMaterialParameter.S_WAVE_VELOCITY])
+            solution = minimize_with_tao(
+                rf_vs, bounds=..., comm=fwi.comm.comm,
+                options={"tao_max_it": 10},
+            )
+
+        It is evaluated at the inversion's current controls when built: the
+        automated adjoint records its tape there, and the UFL-derived adjoint
+        runs its forward there.
+
+        Parameters
+        ----------
+        adjoint_type : AdjointType, optional
+            :attr:`AdjointType.AUTOMATED_ADJOINT` or
+            :attr:`AdjointType.UFL_DERIVED_ADJOINT`. Defaults to the adjoint
+            the inversion was last run with.
+        active : enum.Enum or iterable of enum.Enum, optional
+            Controls to expose, the others held where they stand. Defaults to
+            every control.
+        **adjoint_options
+            Settings of the adjoint, which replace any given before, as
+            ``run_fwi(adjoint_options=...)`` takes them. Both adjoints take
+            ``control_parameters``, ``checkpointing`` and ``snapshots``, with
+            the same meaning: ``snapshots=None`` keeps every step in memory,
+            an integer keeps that many checkpoints of a mixed schedule. The
+            automated adjoint also takes ``gc_timestep_frequency``; the
+            UFL-derived one ``storage`` (``"RAM"`` or ``"DISK"``),
+            ``scratch`` and ``store_forward``, documented by
+            :class:`~spyro.reduced_functionals.FWIReducedFunctional`.
+
+        Returns
+        -------
+        spyro.reduced_functionals.FWIReducedFunctional
+            The misfit, summed over the ensemble, of the controls.
+
+        Raises
+        ------
+        ValueError
+            If ``adjoint_type`` differentiates no reduced functional, or a
+            setting is not one of the adjoint's.
+        NotImplementedError
+            If the UFL-derived adjoint is asked for on a PML formulation.
+        """
+        from ..reduced_functionals import FWIReducedFunctional
+
+        adjoint_type = self.adjoint_type if adjoint_type is None else adjoint_type
+        if adjoint_type not in self._TAO_ADJOINTS:
+            raise ValueError(
+                "A reduced functional is differentiated by "
+                "AdjointType.AUTOMATED_ADJOINT or "
+                f"AdjointType.UFL_DERIVED_ADJOINT, not {adjoint_type}.",
+            )
+        reconfigure = False
+        if adjoint_options:
+            options = self._checked_adjoint_options(adjoint_type, adjoint_options)
+            # The automated adjoint reads its settings when it is enabled,
+            # so new ones have it enabled again.
+            reconfigure = (
+                adjoint_type is AdjointType.AUTOMATED_ADJOINT
+                and self.wave.adjoint_type is AdjointType.AUTOMATED_ADJOINT
+                and options != self._adjoint_options
+            )
+            self._adjoint_options = options
+        self.adjoint_type = adjoint_type
+        if reconfigure:
+            self._enable_automated_adjoint()
+
+        if adjoint_type is AdjointType.AUTOMATED_ADJOINT:
+            # Records the tape at the current controls.
+            self._forward_solve()
+            functional = FWIReducedFunctional.from_wave(self.wave, adjoint_type)
+        else:
+            self._prepare_wave()
+            settings = {
+                **self._adjoint_options,
+                "control_parameters": list(self._controlled_parameters()),
+            }
+            functional = FWIReducedFunctional.from_wave(
+                self.wave, adjoint_type, **settings
+            )
+        if active is not None:
+            functional = functional.partial(active)
+        return functional
 
     def _compute_misfit(self):
         """Compute the receiver-data residual left by the last forward solve.
@@ -1598,6 +1840,7 @@ class FullWaveformInversion:
         each, keyed by the parameter it belongs to, which is the shape the
         elastic solver returns them in.
         """
+        self._check_medium_has_adjoint()
         comm = self.comm
         if calculate_functional:
             self.get_functional(c=c)
@@ -1617,9 +1860,18 @@ class FullWaveformInversion:
                 adjoint_type=AdjointType.AUTOMATED_ADJOINT,
             )
         else:
+            # The adjoint the inversion was told to use, not the solver's
+            # default: an acoustic solver would otherwise fall back to the
+            # hand-derived adjoint whatever was asked for.
+            adjoint = (
+                {}
+                if self.adjoint_type is AdjointType.NONE
+                else {"adjoint_type": self.adjoint_type}
+            )
             self.gradient = self.wave.gradient_solve(
                 misfit=self.misfit,
                 forward_solution=self.guess_forward_solution,
+                **adjoint,
             )
         self._apply_gradient_mask()
         if save:
@@ -1666,10 +1918,26 @@ class FullWaveformInversion:
             :func:`scipy.optimize.minimize` with the L-BFGS-B method, which
             calls back into :meth:`return_functional_and_gradient` and so
             re-runs the forward and adjoint solves for every iterate.
-        Automated adjoint
-            PETSc TAO, driven by the pyadjoint reduced functional built from a
-            single recorded forward solve. Ask for it with the
-            ``adjoint_type`` argument below.
+        Automated adjoint, UFL-derived adjoint
+            PETSc TAO, minimizing the
+            :class:`~spyro.reduced_functionals.FWIReducedFunctional` that
+            :meth:`reduced_functional` returns: built from a single recorded
+            forward solve under the automated adjoint, re-running the forward
+            for every evaluation under the UFL-derived one. Ask for either
+            with the ``adjoint_type`` argument below. The bounds, stages,
+            ensemble reduction, checkpointing settings and the record of the
+            iterates are the same for both.
+
+        ====================  =========  ===========  ======  ==================
+        ``adjoint_type``      optimizer  media        stages  checkpointing
+        ====================  =========  ===========  ======  ==================
+        ``IMPLEMENTED``       L-BFGS-B   acoustic     no      no
+        ``AUTOMATED``         TAO        acoustic,    yes     tape schedule
+                                         elastic
+        ``UFL_DERIVED``       TAO        acoustic,    yes     forward replay
+                                         elastic,
+                                         no PML
+        ====================  =========  ===========  ======  ==================
 
         Parameters
         ----------
@@ -1715,8 +1983,9 @@ class FullWaveformInversion:
             tao_options : dict, optional
                 PETSc options for the TAO solver, merged over the default
                 ``{"tao_max_it": maxiter}``. Only used under the automated
-                adjoint. The method is always BQNLS, TAO's bound-constrained
-                quasi-Newton method, and cannot be changed here.
+                and the UFL-derived adjoints. The method is always BQNLS,
+                TAO's bound-constrained quasi-Newton method, and cannot be
+                changed here.
 
                 That is the only option set here, so what stops a run
                 is ``maxiter``: the convergence *tolerances* are left at
@@ -1741,38 +2010,51 @@ class FullWaveformInversion:
                 not need the intermediate models can turn the writing off.
                 The last accepted iterate is kept on
                 ``control_parameter_result`` either way. Only used under the
-                automated adjoint: the implemented one writes its iterates
-                from the forward solve it does for each of them.
+                automated and the UFL-derived adjoints: the implemented one
+                writes its iterates from the forward solve it does for each
+                of them.
             adjoint_type : AdjointType, optional
                 Which adjoint to differentiate with.
                 :attr:`AdjointType.AUTOMATED_ADJOINT` records the material
-                parameters on a pyadjoint tape, and is the only adjoint an
-                elastic medium has. The default leaves the choice to the
-                solver, which is the hand-written adjoint it enables on first
-                use.
+                parameters on a pyadjoint tape;
+                :attr:`AdjointType.UFL_DERIVED_ADJOINT` differentiates the
+                forward residual by UFL, without a tape. Both run TAO and
+                both serve an elastic medium. The default leaves the choice
+                to the solver, which is the hand-written adjoint it enables
+                on first use.
             adjoint_options : dict, optional
-                Settings for the automated adjoint, taking the keyword
-                arguments of the solver's ``enable_automated_adjoint``:
-                ``control_parameters``, ``checkpointing``, ``snapshots`` and
-                ``gc_timestep_frequency``. Rejected here, rather than at the
-                first solve, if a name is not one of those.
+                Settings for the automated or the UFL-derived adjoint, as
+                :meth:`reduced_functional` takes them. Both take
+                ``control_parameters``, ``checkpointing`` and ``snapshots``,
+                with the same meaning: ``checkpointing=True`` with
+                ``snapshots=None`` keeps every step in memory, with an
+                integer keeps that many checkpoints of a mixed schedule and
+                recomputes the forward in between. The automated adjoint
+                also takes ``gc_timestep_frequency``; the UFL-derived one
+                ``storage`` (``"RAM"`` or ``"DISK"``), ``scratch`` and
+                ``store_forward``. Rejected here, rather than at the first
+                solve, if a name is not one of the adjoint's.
 
         Returns
         -------
         scipy.optimize.OptimizeResult or firedrake.Function or list of firedrake.Function
             The scipy result under the implemented adjoint. Under the
-            automated one, the controls TAO converged on, shaped like
-            :attr:`control_parameters`: one control for an acoustic
-            inversion, one per parameter for a multi-parameter one.
+            automated and the UFL-derived ones, the controls TAO converged
+            on, shaped like :attr:`control_parameters`: one control for an
+            acoustic inversion, one per parameter for a multi-parameter one.
 
         Raises
         ------
         TypeError
             If a keyword argument is not one of those listed above. Nothing
             on the driver is changed when it is raised.
+        ValueError
+            If ``adjoint_options`` or ``stages`` are given for an adjoint
+            that does not take them.
         NotImplementedError
-            If the medium has no hand-implemented adjoint and the automated
-            one was not enabled.
+            If the medium has no hand-implemented adjoint and neither the
+            automated nor the UFL-derived one was asked for, or the
+            UFL-derived one is asked for on a PML formulation.
 
         Notes
         -----
@@ -1812,49 +2094,24 @@ class FullWaveformInversion:
         # The settings reach the solver at the first forward solve of the run,
         # so a name that is not a setting is rejected here instead of being
         # silently ignored there.
-        self._adjoint_options = dict(
+        self._adjoint_options = self._checked_adjoint_options(
+            self.adjoint_type,
             kwargs.pop("adjoint_options", None) or self._adjoint_options,
         )
-        if self._adjoint_options:
-            if self.adjoint_type is not AdjointType.AUTOMATED_ADJOINT:
-                raise ValueError(
-                    "adjoint_options configures the automated adjoint, so it "
-                    "needs adjoint_type=AdjointType.AUTOMATED_ADJOINT. "
-                    f"Received {self.adjoint_type}.",
-                )
-            accepted = set(
-                inspect.signature(Wave.enable_automated_adjoint).parameters,
-            ) - {"self"}
-            unknown = sorted(set(self._adjoint_options) - accepted)
-            if unknown:
-                raise ValueError(
-                    f"{unknown} are not settings of the automated adjoint, "
-                    f"which takes {sorted(accepted)}.",
-                )
         if "scipy_options" in kwargs:
             parameters["scipy_options"] = kwargs.pop("scipy_options")
 
         if stages is not None:
-            if self.adjoint_type is not AdjointType.AUTOMATED_ADJOINT:
+            if self.adjoint_type not in self._TAO_ADJOINTS:
                 raise ValueError(
-                    "stages are run by the automated adjoint's optimizer, so "
-                    "they need adjoint_type=AdjointType.AUTOMATED_ADJOINT.",
+                    "stages are run by TAO, so they need "
+                    "adjoint_type=AdjointType.AUTOMATED_ADJOINT or "
+                    "adjoint_type=AdjointType.UFL_DERIVED_ADJOINT.",
                 )
             stages = self._stages(stages, maxiter)
-        if (
-            self.adjoint_type != AdjointType.AUTOMATED_ADJOINT
-            and self.wave_type is not WaveType.ISOTROPIC_ACOUSTIC
-        ):
-            raise NotImplementedError(
-                f"{self.wave_type.name} inversion needs the automated "
-                "adjoint: pass "
-                "adjoint_type=AdjointType.AUTOMATED_ADJOINT to run_fwi(). "
-                "The "
-                "hand-implemented adjoint, and the L-BFGS-B path built on it, "
-                "are only written for acoustic media.",
-            )
+        self._check_medium_has_adjoint()
 
-        if self.adjoint_type == AdjointType.AUTOMATED_ADJOINT:
+        if self.adjoint_type in self._TAO_ADJOINTS:
             # TAO optimizes the controls themselves, and they come back
             # keyed by the parameter each one belongs to.
             self.set_guess_control(
@@ -1895,20 +2152,25 @@ class FullWaveformInversion:
         np.save("result", self._flatten_control(self.control_parameter_result))
         return result
 
-    def _run_fwi_tao(self, parameters, tao_options=None, stages=None):
-        """Optimize the recorded reduced functional with PETSc TAO.
+    def _run_fwi_tao(
+        self,
+        parameters: dict,
+        tao_options: dict | None = None,
+        stages: list | None = None,
+    ) -> PhysicalParameters:
+        """Optimize the inversion's reduced functional with PETSc TAO.
 
-        The forward solve is recorded once, here, and every functional value
-        and gradient the optimizer asks for afterwards is a replay of that
-        recording at a new control value. This is what separates the automated
-        adjoint from the implemented one, where each iterate re-runs the
-        forward and backward propagators from this driver.
+        The functional is :meth:`reduced_functional`, evaluated at the
+        current controls when it is built, whichever adjoint differentiates
+        it: under the automated adjoint every value and gradient the optimizer
+        asks for afterwards is a replay of the tape recorded there, and under
+        the UFL-derived one a forward solve and a reverse sweep of the
+        UFL-derived adjoint. Nothing here depends on which it is.
 
-        Under ensemble (shot) parallelism the reduced functional is an
-        ``EnsembleReducedFunctional``, which sums the per-shot functionals and
-        gradients across ensemble members. The optimizer is therefore given
-        the *spatial* communicator, since the controls are replicated on every
-        member.
+        Under ensemble (shot) parallelism the reduced functional sums the
+        per-shot functionals and gradients across ensemble members. The
+        optimizer is therefore given the *spatial* communicator, since the
+        controls are replicated on every member.
 
         Parameters
         ----------
@@ -1921,9 +2183,9 @@ class FullWaveformInversion:
             what that leaves to PETSc.
         stages : list, optional
             Stages moving only some of the controls, run one after the other
-            on the one recording; see :meth:`run_fwi`. Each listed stage builds
-            a reduced functional containing only its active controls. ``None``
-            uses the complete reduced functional for ``maxiter`` iterations.
+            on the one functional; see :meth:`run_fwi`. Each listed stage
+            optimizes a partial functional of its active controls. ``None``
+            uses the complete functional for ``maxiter`` iterations.
 
         Returns
         -------
@@ -1944,44 +2206,46 @@ class FullWaveformInversion:
         """
         # Imported here, not at module load: the optimizer is built on
         # pyadjoint's TAO support, and only this path needs it. A driver that
-        # never asks for the automated adjoint must not be made to depend on
-        # it -- ``import spyro`` reaches this module, so anything unavailable
-        # up there fails every test that touches spyro, whatever it tests.
+        # never asks for it must not be made to depend on it -- ``import
+        # spyro`` reaches this module, so anything unavailable up there fails
+        # every test that touches spyro, whatever it tests.
         from ..tools.optimization import minimize_with_tao, tao_bounds
 
-        # Records the tape, and logs the starting functional the same way the
-        # scipy path logs every iterate.
-        self.get_functional()
-
-        automated_adjoint = self.wave.automated_adjoint
+        functional = self.reduced_functional()
+        control_names = functional.control_parameter_names
+        # The model the functional was built at, which is where the first
+        # stage starts. The optimizer may mutate the fields it is handed, so
+        # the state between stages is held in defensive copies rather than
+        # aliases to either the solver's fields or a TAO iterate.
+        state = self.wave.physical_parameters.copy(control_names)
+        # The starting point, logged the way the iterates are.
+        self._record_iterate(
+            self.current_iteration,
+            functional.value,
+            [state[name] for name in control_names],
+        )
 
         # One bound pair per control, not per degree of freedom: TAO takes the
         # bounds as Function objects (or scalars broadcast over them), while
         # L-BFGS-B takes a pair for each entry of the flattened control.
-        lower = tao_bounds(parameters["vmin"], automated_adjoint.controls)
-        upper = tao_bounds(parameters["vmax"], automated_adjoint.controls)
+        lower = tao_bounds(parameters["vmin"], [state[name] for name in control_names])
+        upper = tao_bounds(parameters["vmax"], [state[name] for name in control_names])
         tao_options = tao_options or {}
 
         if stages is None:
-            reduced_functional = automated_adjoint.reduced_functional
-            if reduced_functional is None:
-                reduced_functional = automated_adjoint.create_reduced_functional(
-                    self.wave.functional_value,
-                )
             options = {
                 "tao_max_it": parameters["maxiter"],
                 **tao_options,
             }
             solution = minimize_with_tao(
-                reduced_functional,
+                functional,
                 bounds=list(zip(lower, upper)),
                 comm=self.wave.comm.comm,
                 options=options,
                 record=self._record_iterate,
             )
-            return automated_adjoint.label_derivatives(solution)
+            return functional.label(solution)
 
-        control_names = list(automated_adjoint.control_parameter_names)
         lower_by_name = dict(zip(control_names, lower))
         upper_by_name = dict(zip(control_names, upper))
         for moving, _ in stages:
@@ -1996,28 +2260,17 @@ class FullWaveformInversion:
                     f"{[name.value for name in control_names]}.",
                 )
 
-        # The tape was just recorded from the controls, so they hold the model
-        # the first stage starts from. The optimizer may mutate the fields it
-        # is handed, so the state between stages is held in defensive copies
-        # rather than aliases to either the controls or a TAO iterate.
-        state = PhysicalParameters(
-            zip(control_names, automated_adjoint.controls),
-        ).copy()
-
-        # Every stage gets a new TAO solver and a reduced functional exposing
-        # only its active controls. Omitted controls keep their checkpoints
-        # on the tape. Iterations are numbered through all stages as one run.
+        # Every stage gets a new TAO solver and a partial functional exposing
+        # only its active controls; the others stay where the previous stage
+        # left them. Iterations are numbered through all stages as one run.
         done = 0
         for moving, iterations in stages:
             active_control_names = [name for name in control_names if name in moving]
-            stage_functional = automated_adjoint.create_partial_reduced_functional(
-                self.wave.functional_value,
-                active_control_names,
-            )
+            stage_functional = functional.partial(active_control_names)
             stage_start_state = state.copy()
             offset = done
 
-            def record(iteration, functional, active_values):
+            def record(iteration, functional_value, active_values):
                 nonlocal done
                 done = offset + iteration
                 complete = stage_start_state.copy()
@@ -2025,7 +2278,7 @@ class FullWaveformInversion:
                     complete.update(name, value)
                 self._record_iterate(
                     done,
-                    functional,
+                    functional_value,
                     [complete[name] for name in control_names],
                 )
 
@@ -2043,8 +2296,8 @@ class FullWaveformInversion:
                 },
                 record=record,
             )
-            # TAO leaves the active checkpoints at the last point it
-            # evaluated, and the next stage starts from the checkpoints.
+            # TAO leaves the active controls at the last point it evaluated,
+            # and the next stage starts from the controls.
             for name, control, value in zip(
                 active_control_names,
                 stage_functional.controls,

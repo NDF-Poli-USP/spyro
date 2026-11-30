@@ -1,4 +1,5 @@
 from abc import abstractmethod, ABCMeta
+from collections.abc import Callable
 import warnings
 import firedrake as fire
 from spyro.mpi.spyro_mpi import SpyroEnsemble
@@ -10,7 +11,7 @@ from ..domains.space import check_function_space_type, create_function_space
 from ..io import Model_parameters
 from ..io import material_properties_io
 from ..io.parallelism_wrappers import ensemble_propagator
-from ..io.field_logger import FieldLogger
+from ..io.simulation_logger import SimulationLogger
 from ..receivers.Receivers import Receivers
 from ..sources.Sources import Sources
 from .solver_parameters import get_default_parameters_for_method
@@ -143,6 +144,14 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         self.tensor_function_space1 = None
         self._forward_solution_receivers = None
         self._store_forward_time_steps = False
+        # Checkpointing of the UFL-derived adjoint, set by
+        # ``enable_checkpointing``: the schedule (or a factory of schedules)
+        # of the next forward, the manager the last forward left behind, the
+        # parent of its disk checkpoints and an observer of the first forward.
+        self.checkpoint_schedule = None
+        self.checkpoint_manager = None
+        self.checkpoint_scratch = None
+        self.checkpoint_observer = None
         self.forward_solution = None
         self.adjoint_solution = None
         self.adjoint_type = AdjointType.NONE
@@ -192,11 +201,60 @@ class Wave(Model_parameters, metaclass=ABCMeta):
             self.layer_manager()
 
         # Logger
-        self.field_logger = FieldLogger(self.read_outputs)
-        self.field_logger.add_field("forward", self.get_function_name(),
-                                    lambda: self.get_function())
+        self.simulation_logger = SimulationLogger(self.read_outputs)
+        self.simulation_logger.add_field(
+            "forward", self.get_function_name(), lambda: self.get_function()
+        )
 
         self._physical_parameters = PhysicalParameters()
+
+    def enable_checkpointing(
+        self,
+        schedule: object,
+        scratch: str | None = None,
+        observer: Callable[[int, fire.Function], None] | None = None,
+    ) -> None:
+        """Checkpoint the forward for the UFL-derived adjoint's reverse sweep.
+
+        Instead of storing every forward state, the forward keeps the restart
+        pairs ``schedule`` asks for, and the reverse sweep of
+        :func:`~spyro.solvers.backward_time_integration.backward_wave_propagator`
+        recomputes the states in between. No tape is recorded: the
+        :class:`~spyro.solvers.checkpointing.CheckpointManager` the forward
+        leaves on :attr:`checkpoint_manager` replays the forward itself.
+
+        Parameters
+        ----------
+        schedule : checkpoint_schedules.CheckpointSchedule or callable or None
+            Schedule of the next forward, or a function of the number of time
+            steps returning one, which gives every propagation a fresh
+            schedule. A schedule is consumed by the forward it drives, so an
+            instance serves a single propagation. ``None`` stores every
+            forward state, as without checkpointing.
+        scratch : str, optional
+            Parent directory of the rank-local directory disk checkpoints are
+            written to. Defaults to the system's temporary directory.
+        observer : callable, optional
+            Called as ``observer(step, state)`` once per step of the first
+            forward. Replay never repeats this observation.
+
+        Returns
+        -------
+        None
+            The solver is configured in place. Any manager a previous forward
+            left is closed.
+
+        See Also
+        --------
+        spyro.solvers.checkpointing.checkpoint_schedule :
+            The schedule spyro builds from a number of snapshots.
+        """
+        if self.checkpoint_manager is not None:
+            self.checkpoint_manager.close()
+        self.checkpoint_schedule = schedule
+        self.checkpoint_manager = None
+        self.checkpoint_scratch = scratch
+        self.checkpoint_observer = observer
 
     def forward_solve(self):
         """Solve the forward problem.
@@ -213,7 +271,24 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         None
         """
         SpyroEnsemble.print("\nSolving Forward Problem")
+        self.prepare_forward_solve()
+        self.wave_propagator()
 
+    def prepare_forward_solve(self) -> None:
+        """Build what a forward solve propagates the shots with.
+
+        The function space, the material parameters and the solver operators,
+        from the current model; under the automated adjoint, the previous
+        recording is also dropped. :meth:`forward_solve` calls this once and
+        then propagates every shot of this ensemble member. A caller that
+        propagates the shots one at a time calls it once too, and then
+        ``wave_propagator(source_nums=...)`` for each propagation.
+
+        Returns
+        -------
+        None
+            The solver is rebuilt in place.
+        """
         if self.function_space is None:
             self.force_rebuild_function_space()
 
@@ -222,7 +297,6 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         if self.adjoint_type == AdjointType.AUTOMATED_ADJOINT:
             self.automated_adjoint.clear_tape()
         self.matrix_building()
-        self.wave_propagator()
 
     def force_rebuild_function_space(self):
         if self.mesh is None:
@@ -476,35 +550,88 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         self.stiffness_quadrature_rule = k_rule
         self.surface_quadrature_rule = s_rule
 
-    def get_and_set_maximum_dt(self, fraction=0.7,
-                               estimate_max_eigenvalue=False):
+    def get_and_set_maximum_dt(
+        self,
+        fraction: float = 0.7,
+        estimate_max_eigenvalue: bool = False,
+        method: str | None = None,
+    ) -> float:
+        """Calculate and set the maximum stable time step of the wave solver.
+
+        By default, the largest eigenvalue is computed with SciPy on a single
+        rank in serial, and distributed with SLEPc when the mesh is
+        distributed.
+
+        Parameters
+        ----------
+        fraction : float, optional
+            Fraction of the estimated time step to use. Default is 0.7.
+        estimate_max_eigenvalue : bool, optional
+            Whether to estimate the maximum eigenvalue from the matrix
+            diagonals instead of computing it. Same as `method="ANALYTICAL"`.
+            Default is `False`.
+        method : str, optional
+            Method of `Modal_Solver` used for the largest eigenvalue, e.g.
+            `"ANALYTICAL"`, `"ARNOLDI"` or `"KRYLOVSCH_CH"`. Default is
+            `None`, which uses `"ANALYTICAL"` if `estimate_max_eigenvalue`,
+            otherwise `"KRYLOVSCH_CH"` when the mesh is distributed and
+            `"ARNOLDI"` in serial.
+
+        Returns
+        -------
+        float
+            The calculated maximum time step, also stored in `self.dt`.
+
+        Raises
+        ------
+        ValueError
+            If `estimate_max_eigenvalue` is `True` and `method` is neither
+            `None` nor `"ANALYTICAL"`.
         """
-        Calculates and sets the maximum stable time step (dt) for the wave solver.
-
-        Args:
-            fraction (float, optional):
-                Fraction of the estimated time step to use. Defaults to 0.7.
-            estimate_max_eigenvalue (bool, optional):
-                Whether to estimate the maximum eigenvalue. Defaults to False.
-
-        Returns:
-            float: The calculated maximum time step (dt).
-        """
-
-        if self.c is None:
-            c = self.initial_velocity_model
-        else:
-            c = self.c
 
         # Maximum timestep size
-        method = 'ANALYTICAL' if estimate_max_eigenvalue else 'ARNOLDI'
+        if estimate_max_eigenvalue and method not in (None, "ANALYTICAL"):
+            raise ValueError(
+                "estimate_max_eigenvalue=True uses the ANALYTICAL method, which "
+                f"conflicts with method={method!r}."
+            )
+        if method is None:
+            if estimate_max_eigenvalue:
+                method = "ANALYTICAL"
+            elif self.function_space.mesh().comm.size > 1:
+                method = "KRYLOVSCH_CH"
+            else:
+                method = "ARNOLDI"
         dt_solver = Modal_Solver(self.dimension, method=method, calc_max_dt=True)
-        max_dt = dt_solver.estimate_timestep(c, self.function_space, self.final_time,
-                                             quad_rule=self.quadrature_rule,
-                                             fraction=fraction)
+        # The forms carry the material parameters, so no velocity is passed
+        max_dt = dt_solver.estimate_timestep(
+            None,
+            self.function_space,
+            self.final_time,
+            quad_rule=self.quadrature_rule,
+            fraction=fraction,
+            forms=self.modal_weak_forms(),
+        )
         self.dt = max_dt
 
         return max_dt
+
+    @abstractmethod
+    def modal_weak_forms(self) -> tuple[fire.Form, fire.Form]:
+        """Build the stiffness and mass forms of the free-vibration problem.
+
+        The largest generalized eigenvalue of these forms bounds the stable
+        time step, so they must match the spatial operator of the wave
+        physics.
+
+        Returns
+        -------
+        a : firedrake.Form
+            Stiffness form.
+        m : firedrake.Form
+            Mass form.
+        """
+        pass
 
     def get_mass_matrix_diagonal(self):
         """Builds a section of the mass matrix for debugging purposes."""
@@ -566,6 +693,22 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         (e.g., "pressure" or "displacement")'''
         pass
 
+    @property
+    def point_source_in_form(self) -> bool:
+        """Whether the time-step form injects the point source as a term.
+
+        With vertex-only-mesh sources, every solver adds
+        :meth:`Sources.source_term <spyro.sources.Sources.source_term>` to its
+        time-step form; otherwise the source is written into
+        ``rhs_no_pml_source()`` at each step.
+
+        Returns
+        -------
+        bool
+            ``True`` with a source and vertex-only meshes.
+        """
+        return self.sources is not None and self.use_vertex_only_mesh
+
     def update_source_expression(self, t):
         '''Update the source expression during wave propagation. This method must be
         implemented only by subclasses that make use of the source term'''
@@ -604,15 +747,33 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         self.current_sources = source_nums
         _forward_time_integrator(self, source_nums)
 
-    def get_dt(self):
-        return self._dt
-
-    def set_dt(self, dt):
-        self._dt = dt
+    def _update_time_discretization(self) -> None:
+        """Derive the time discretization and rebuild the source wavelet to match.
+        """
+        super()._update_time_discretization()
         if self.sources is not None:
             self.sources.update_wavelet(self)
 
-    dt = property(fget=get_dt, fset=set_dt)
+    @property
+    def field_logger(self) -> SimulationLogger:
+        """Deprecated alias of `simulation_logger`.
+
+        Returns
+        -------
+        SimulationLogger
+            The logger of the fields, functionals and time of this solver.
+
+        Warns
+        -----
+        DeprecationWarning
+            Always, since `field_logger` was renamed to `simulation_logger`.
+        """
+        warnings.warn(
+            "`field_logger` is deprecated, use `simulation_logger` instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.simulation_logger
 
     @abstractmethod
     def rhs_no_pml(self):
@@ -839,6 +1000,9 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         stored. It is built at the start of each forward solve.
         """
         self.store_forward_time_steps = False
+        # A taped forward is checkpointed by the tape's own schedule, not by
+        # the replay the UFL-derived adjoint may have left configured.
+        self.enable_checkpointing(None)
         self.enable_compute_functional(
             mode=FunctionalEvaluationMode.PER_TIMESTEP
         )
@@ -946,7 +1110,7 @@ class Wave(Model_parameters, metaclass=ABCMeta):
 
         if forward_solution is not None:
             self.forward_solution = forward_solution
-        elif not self.forward_solution:
+        elif not self.forward_solution and self.checkpoint_manager is None:
             # Only re-run when ``self.forward_solution`` is empty — either it
             # was never run, or it ran before ``enable_implemented_adjoint()``
             # (so ``store_forward_time_steps`` was False and nothing was

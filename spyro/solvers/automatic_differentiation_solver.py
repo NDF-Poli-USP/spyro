@@ -6,12 +6,8 @@ from pyadjoint import (AdjFloat, Tape, continue_annotation, pause_annotation,
 import firedrake as fire
 import firedrake.adjoint as fire_ad
 
-from checkpoint_schedules import (
-    CheckpointSchedule,
-    MixedCheckpointSchedule,
-    SingleMemoryStorageSchedule,
-    StorageType,
-)
+from checkpoint_schedules import CheckpointSchedule
+from .checkpointing import checkpoint_schedule
 from ..utils.physical_parameters import (
     PhysicalParameters, as_list, _as_parameter,
 )
@@ -202,16 +198,11 @@ pyadjoint.ReducedFunctional or None
         Returns
         -------
         checkpoint_schedules.CheckpointSchedule
-            A single-use schedule.
+            A single-use schedule, built by
+            :func:`~spyro.solvers.checkpointing.checkpoint_schedule` with its
+            checkpoints in RAM.
         """
-        if self._snapshots is None:
-            return SingleMemoryStorageSchedule()
-        # A mixed schedule cannot hold more checkpoints than it has steps to
-        # place them in.
-        snapshots = max(1, min(self._snapshots, total_steps - 1))
-        return MixedCheckpointSchedule(
-            total_steps, snapshots, storage=StorageType.RAM
-        )
+        return checkpoint_schedule(total_steps, self._snapshots)
 
     def start_recording(self, total_steps: int | None = None) -> Tape:
         """Start recording operations on the tape, installing one if needed.

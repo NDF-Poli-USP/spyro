@@ -1,13 +1,15 @@
 from collections.abc import Callable
+from functools import partial
 
 import firedrake as fire
+import numpy as np
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 from . import helpers
 from .wave import Wave
 from ..utils.physical_parameters import PhysicalParameters
 from ..utils.typing import (
     AbsorbingBCsType, AcousticMaterialParameter, AdjointType,
-    ImplementedAdjointDerivation,
+    ImplementedAdjointDerivation, RieszMapType,
 )
 
 # Key used to store a single-control (e.g. acoustic velocity) gradient in the
@@ -19,62 +21,120 @@ _SINGLE_CONTROL_KEY = "control"
 
 def backward_wave_propagator(
     wave: Wave,
-    dt: float = None,
-    adjoint_type=AdjointType.IMPLEMENTED_ADJOINT,
+    dt: float | None = None,
+    adjoint_type: AdjointType = AdjointType.IMPLEMENTED_ADJOINT,
     step_callback: Callable[[int, fire.Function], None] | None = None,
     compute_gradient: bool = True,
-):
-    """Propagates the adjoint wave backwards in time.
+    riesz_map: RieszMapType = RieszMapType.L2,
+    checkpoint_manager: object | None = None,
+) -> fire.Function | fire.Cofunction | PhysicalParameters | None:
+    """Propagate the adjoint wave backwards in time.
 
     Currently uses central differences.
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     wave : Wave
         Wave object that already propagated a forward wave.
-    dt : float (optional)
+    dt : float, optional
         Time step to be used explicitly. If not mentioned uses the default,
         that was estabilished in the wave object for the adjoint model.
     adjoint_type : AdjointType, optional
         Implemented adjoint variant to use.
-    step_callback : callable (optional)
+    step_callback : callable, optional
         Called as ``step_callback(step, adjoint)`` right after the adjoint of
         each time step is solved, in reverse order of the steps. ``adjoint``
         is the adjoint state of the forward solve of that step; it is
         overwritten afterwards, so copy it to keep it.
-    compute_gradient : bool (optional)
+    compute_gradient : bool, optional
         Accumulate the gradient. Default True. With False only the adjoint
         is propagated (for ``step_callback``), the stored forward solution is
         not needed and nothing is returned.
+    riesz_map : RieszMapType, optional
+        ``L2`` (the default) returns the gradient, the representer of the
+        derivative in the :math:`L^2` inner product of the control space,
+        assembled with the solver's quadrature. ``l2`` returns the derivative
+        itself, a ``Cofunction``, without solving with the mass matrix. Only
+        the UFL-derived adjoint offers ``l2``.
+    checkpoint_manager : spyro.solvers.checkpointing.CheckpointManager, optional
+        Manager holding the checkpoints of the forward to reverse. Defaults
+        to the one the wave's last forward left on
+        :attr:`Wave.checkpoint_manager`; with none, the forward states stored
+        in :attr:`Wave.forward_solution` are used.
 
-    Returns:
-    --------
-    dJ : firedrake.Function or PhysicalParameters or None
-        Calculated gradient. Acoustic controls return one ``Function``.
-        Isotropic elastic controls return a dictionary of ``Function`` objects
-        keyed by material parameter.
+    Returns
+    -------
+    firedrake.Function or firedrake.Cofunction or PhysicalParameters or None
+        Calculated gradient, or derivative under ``riesz_map=l2``. Acoustic
+        controls return one field. Isotropic elastic controls return one
+        field per material parameter, keyed by it. ``None`` when
+        ``compute_gradient`` is False.
 
-    Notes:
+    Raises
     ------
+    NotImplementedError
+        If ``riesz_map`` is not available for ``adjoint_type``.
+    ValueError
+        If checkpoints are replayed by an adjoint other than the UFL-derived
+        one, or with a time step other than the forward's.
+
+    Notes
+    -----
     This is an unified backward wave propagation for both PML and no-PML cases.
     The implemented adjoint can use either UFL differentiation of the forward
     residual or the legacy hand-derived adjoint/gradient forms, selected by
     ``adjoint_type``.
     """
+    use_ufl_differentiation = (
+        adjoint_type.implemented_derivation
+        is ImplementedAdjointDerivation.UFL_DIFFERENTIATION
+    )
+    if riesz_map is not RieszMapType.L2 and not (
+        use_ufl_differentiation and riesz_map is RieszMapType.l2
+    ):
+        raise NotImplementedError(
+            f"Riesz map {riesz_map} is not available to {adjoint_type}: the "
+            "UFL-derived adjoint offers L2 and l2, the hand-derived one L2.",
+        )
+    manager = (
+        wave.checkpoint_manager if checkpoint_manager is None else checkpoint_manager
+    )
+    if manager is not None:
+        if not use_ufl_differentiation:
+            raise ValueError("Checkpoint replay requires the UFL-derived adjoint.")
+        if dt is not None and dt != wave.dt:
+            raise ValueError("Checkpoint replay requires the original forward dt.")
+        from .ufl_adjoint_stepper import UFLAdjointStepper
+
+        stepper = UFLAdjointStepper(
+            wave,
+            compute_gradient=compute_gradient,
+            step_callback=step_callback,
+            riesz_map=riesz_map,
+        )
+        manager.run_reverse(stepper.step)
+        return stepper.finish()
+
     wave.reset_adjoint_state()
+    if wave.point_source_in_form:
+        # The adjoint source is injected through ``rhs_no_pml_source``; the
+        # forward point source must not contribute.
+        wave.sources.time_function.assign(0.0)
     mask_available = wave.gradient_mask_available
     if dt is not None:
         wave.dt = dt
 
     dt = wave.dt
     t = wave.current_time
-    if t != wave.final_time:
+    # The time loop ends at `step * dt`, which can differ from final_time by
+    # rounding only, so compare within a fraction of a timestep.
+    if not np.isclose(t, wave.final_time, rtol=0.0, atol=1e-9 * dt):
         SpyroEnsemble.print(
             f"Current time of {t}, different than final_time of "
             f"{wave.final_time}. Setting final_time to current time "
             f"in backwards propagation."
         )
-    nt = int(t / dt) + 1
+    nt = round(t / dt) + 1
 
     # The forward wavefield is stored only every ``gradient_sampling_frequency``
     # steps, so consecutive stored samples are ``sample_dt = freq * dt`` apart in
@@ -89,10 +149,6 @@ def backward_wave_propagator(
 
     wave.comm.comm.barrier()
 
-    use_ufl_differentiation = (
-        adjoint_type.implemented_derivation
-        is ImplementedAdjointDerivation.UFL_DIFFERENTIATION
-    )
     form_controls = None
     if use_ufl_differentiation:
         if compute_gradient and freq != 1:
@@ -123,7 +179,7 @@ def backward_wave_propagator(
         dJ = None
     elif use_ufl_differentiation:
         dJ = {
-            parameter: fire.Function(control.function_space())
+            parameter: _zero_gradient(control, riesz_map)
             for parameter, control in _control_map(form_controls).items()
         }
     else:
@@ -138,7 +194,7 @@ def backward_wave_propagator(
         rhs_forcing = fire.Cofunction(receiver_source_space.dual())
     if compute_gradient:
         grad_solver, forward_field, uadj, gradi = _build_gradient_solver(
-            wave, mask_available, use_ufl_differentiation, form_controls,
+            wave, mask_available, use_ufl_differentiation, form_controls, riesz_map,
         )
     else:
         uadj = fire.Function(receiver_source_space)
@@ -158,19 +214,30 @@ def backward_wave_propagator(
 
     forward_solution = wave.forward_solution
     receivers = wave.receivers
+    # The source of the last step's adjoint, which pairs with a state no
+    # receiver samples.
+    no_misfit = fire.Cofunction(receiver_source_space.dual())
 
     for step in range(nt - 1, -1, -1):
-        if use_ufl_differentiation or wave.use_vertex_only_mesh:
-            misfit_form = receivers.apply_receivers_as_source_vertex_only_mesh(
-                wave.misfit[step], receiver_source_space,
-            )
+        # Misfit row `k` is sampled from the forward solution at `k * dt`, which
+        # the forward solve of step `k - 1` computes. The adjoint state solved
+        # here pairs with that solve, so it takes row `step + 1`. Row 0 is the
+        # initial condition, which does not depend on the model.
+        misfit_row = step + 1
+        if misfit_row < nt:
+            if use_ufl_differentiation or wave.use_vertex_only_mesh:
+                misfit_form = receivers.apply_receivers_as_source_vertex_only_mesh(
+                    wave.misfit[misfit_row], receiver_source_space,
+                )
+            else:
+                rhs_forcing.assign(0.0)
+                misfit_form = receivers.apply_receivers_as_source(
+                    rhs_forcing, wave.misfit, misfit_row,
+                )
+            if misfit_row == nt - 1:
+                misfit_form.assign(0.5 * misfit_form)
         else:
-            rhs_forcing.assign(0.0)
-            misfit_form = receivers.apply_receivers_as_source(
-                rhs_forcing, wave.misfit, step,
-            )
-        if step == 0 or step == nt - 1:
-            misfit_form.assign(0.5 * misfit_form)
+            misfit_form = no_misfit
         if use_ufl_differentiation:
             wave.set_adjoint_source(misfit_form)
         else:
@@ -208,8 +275,8 @@ def backward_wave_propagator(
             else:
                 forward_field.assign(_compute_dufordt2(forward_solution, sample_dt))
             if use_ufl_differentiation:
-                for control_solver in grad_solver.values():
-                    control_solver.solve()
+                for update_contribution in grad_solver.values():
+                    update_contribution()
                 for parameter in dJ:
                     dJ[parameter] += gradi[parameter]
             else:
@@ -231,15 +298,63 @@ def backward_wave_propagator(
         return None
 
     if use_ufl_differentiation:
-        for gradient in dJ.values():
-            gradient.assign(dt * gradient)
-        if controls_are_dict:
-            dJ = PhysicalParameters(dJ)
-        else:
-            dJ = dJ[_SINGLE_CONTROL_KEY]
-    else:
-        dJ.dat.data_with_halos[:] *= sample_dt / 2
+        return _finish_ufl_gradient(dJ, dt, controls_are_dict)
+    dJ.dat.data_with_halos[:] *= sample_dt / 2
     return dJ
+
+
+def _zero_gradient(
+    control: fire.Function, riesz_map: RieszMapType
+) -> fire.Function | fire.Cofunction:
+    """Return a zero accumulator for the UFL-derived gradient of one control.
+
+    Parameters
+    ----------
+    control : firedrake.Function
+        Control the gradient is taken with respect to.
+    riesz_map : RieszMapType
+        ``L2`` accumulates gradients, ``l2`` derivatives.
+
+    Returns
+    -------
+    firedrake.Function or firedrake.Cofunction
+        Zero in the control space, or in its dual under ``l2``.
+    """
+    space = control.function_space()
+    if riesz_map is RieszMapType.l2:
+        return fire.Cofunction(space.dual())
+    return fire.Function(space)
+
+
+def _finish_ufl_gradient(
+    dJ: dict, dt: float, controls_are_dict: bool
+) -> fire.Function | fire.Cofunction | PhysicalParameters:
+    """Scale the accumulated UFL-derived gradient and shape it for the caller.
+
+    The per-step contributions are summed without the time step, which
+    multiplies the sum once here.
+
+    Parameters
+    ----------
+    dJ : dict
+        Accumulated gradients or derivatives, keyed by control.
+    dt : float
+        Forward time step.
+    controls_are_dict : bool
+        Whether the controls are keyed by material parameter (elastic), or
+        the single acoustic control is kept under ``_SINGLE_CONTROL_KEY``.
+
+    Returns
+    -------
+    firedrake.Function or firedrake.Cofunction or PhysicalParameters
+        One field per material parameter, or the single acoustic one.
+    """
+    for gradient in dJ.values():
+        with gradient.dat.vec as values:
+            values.scale(float(dt))
+    if controls_are_dict:
+        return PhysicalParameters(dJ)
+    return dJ[_SINGLE_CONTROL_KEY]
 
 
 def _pml_interior_indicator(wave: Wave) -> fire.conditional:
@@ -266,14 +381,13 @@ def _build_gradient_solver(
     wave: Wave,
     mask_available: bool,
     use_ufl_differentiation: bool,
-    form_controls,
-) -> tuple[
-    fire.LinearVariationalSolver, fire.Function, fire.Function, fire.Function
-]:
+    form_controls: fire.Function | dict | None,
+    riesz_map: RieszMapType = RieszMapType.L2,
+) -> tuple:
     """Assemble the gradient variational problem.
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     wave : Wave
         The wave object containing the forward and adjoint solutions, as well
         as the velocity model and other parameters needed to build the
@@ -285,10 +399,17 @@ def _build_gradient_solver(
         Whether to derive the adjoint and gradient from the forward residual.
     form_controls : firedrake.Function or dict or None
         Control parameter(s) used by the UFL residual backend.
+    riesz_map : RieszMapType, optional
+        Whether the UFL-derived contributions are gradients (``L2``) or
+        derivatives (``l2``). The hand-derived gradient is always ``L2``.
 
-    Returns:
-    --------
-    grad_solver, forward_field, uadj, gradi
+    Returns
+    -------
+    tuple
+        ``(grad_solver, forward_field, uadj, gradi)``. For the UFL-derived
+        adjoint, ``grad_solver`` maps each control to a callable computing
+        its per-step contribution into the matching entry of ``gradi``, and
+        ``forward_field`` is ``None``.
     """
     if use_ufl_differentiation:
         dx = fire.dx(**wave.quadrature_rule)
@@ -307,7 +428,7 @@ def _build_gradient_solver(
         for parameter, control in _control_map(form_controls).items():
             grad_solver[parameter], gradi[parameter] = (
                 _build_single_control_gradient(
-                    wave, control, adjoint_field, dx,
+                    wave, control, adjoint_field, dx, riesz_map,
                 )
             )
         SpyroEnsemble.print(
@@ -376,8 +497,14 @@ def _build_gradient_solver(
     return grad_solver, forward_field, uadj, gradi
 
 
-def _build_single_control_gradient(wave, control, adjoint_field, dx):
-    """Build the Riesz projection solver for one control's gradient.
+def _build_single_control_gradient(
+    wave: Wave,
+    control: fire.Function,
+    adjoint_field: fire.Function,
+    dx: object,
+    riesz_map: RieszMapType = RieszMapType.L2,
+) -> tuple[Callable[[], object], fire.Function | fire.Cofunction]:
+    """Build the per-step contribution to one control's gradient.
 
     The gradient contribution comes from the discrete Lagrangian::
 
@@ -386,9 +513,10 @@ def _build_single_control_gradient(wave, control, adjoint_field, dx):
     where ``y`` is the forward time-stepping state. ``fire.action`` pairs the
     forward residual ``R`` with the adjoint field ``lambda``; differentiating
     that scalar form with respect to the control ``m`` in direction ``v_m``
-    gives the variational gradient contribution for the current time step. The
-    contribution is projected onto the control space through the mass matrix
-    (an L2 Riesz map).
+    gives the variational gradient contribution for the current time step.
+    Under the ``L2`` Riesz map the contribution is projected onto the control
+    space through the mass matrix assembled with ``dx``; under ``l2`` it is
+    the assembled derivative itself.
 
     Parameters
     ----------
@@ -400,11 +528,15 @@ def _build_single_control_gradient(wave, control, adjoint_field, dx):
         Adjoint state paired with the forward residual.
     dx : ufl.Measure
         Volume measure carrying the solver's quadrature rule.
+    riesz_map : RieszMapType, optional
+        ``L2`` (the default) for the gradient, ``l2`` for the derivative.
 
     Returns
     -------
     tuple
-        ``(grad_solver, gradi)`` where ``gradi`` receives the per-step gradient.
+        ``(update, gradi)``: calling ``update()`` writes the contribution of
+        the current step into ``gradi``, a ``Function`` under ``L2`` and a
+        ``Cofunction`` under ``l2``.
     """
     control_space = control.function_space()
     trial = fire.TrialFunction(control_space)
@@ -415,6 +547,9 @@ def _build_single_control_gradient(wave, control, adjoint_field, dx):
         control,
         test,
     )
+    if riesz_map is RieszMapType.l2:
+        gradi = fire.Cofunction(control_space.dual())
+        return partial(fire.assemble, dRdm, tensor=gradi), gradi
     gradi = fire.Function(control_space)
     grad_problem = fire.LinearVariationalProblem(mass, dRdm, gradi)
     grad_solver = fire.LinearVariationalSolver(
@@ -425,7 +560,7 @@ def _build_single_control_gradient(wave, control, adjoint_field, dx):
             "mat_type": "matfree",
         },
     )
-    return grad_solver, gradi
+    return grad_solver.solve, gradi
 
 
 def build_adjoint_solver(

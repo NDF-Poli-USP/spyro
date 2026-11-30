@@ -558,7 +558,8 @@ class TwoLevelPilot:
         result = PilotResult(mesh_file=mesh_file,
                              dofs_coarse=coarse.function_space.dim(),
                              dofs_fine=fine.function_space.dim(),
-                             steps=int(self.final_time / dt) + 1, dt=dt)
+                             # The count the forward takes (time_io).
+                             steps=round(self.final_time / dt) + 1, dt=dt)
         del coarse, fine
         gc.collect()
         return result
@@ -720,7 +721,9 @@ class TwoLevelPilot:
         components = (fine.dimension,) if self.elastic else ()
         record = np.zeros((steps, len(self.receivers)) + components)
         for n in range(steps):
-            prolong(n, w_np1)
+            # Row n of a record samples the state at n * dt, which forward
+            # step n - 1 computes; row 0 is the zero initial condition.
+            prolong(n - 1, w_np1)
             record[n] = sampler(w_np1)
 
         fine.real_shot_record = record

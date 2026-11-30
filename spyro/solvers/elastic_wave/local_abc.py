@@ -1,4 +1,5 @@
 from firedrake import (Constant, ds, TestFunction, TrialFunction)
+from spyro.utils.typing import WaveType
 
 #: Boundary markers in spyro's convention (:func:`spyro.meshing.rectangle_mesh`
 #: and :mod:`spyro.adaptivity.mesh_generation`): the top ``z = 0`` is 1, the
@@ -50,6 +51,11 @@ def local_abc_form(wave):
         else:
             return 0
     active = absorbing_boundaries(abc_dict)
+
+    if wave.wave_type not in (WaveType.ISOTROPIC_ACOUSTIC, WaveType.ISOTROPIC_ELASTIC):
+        raise NotImplementedError(
+            f"local_abc_form does not support wave type {wave.wave_type}."
+        )
 
     V = wave.function_space
     v = TestFunction(V)
