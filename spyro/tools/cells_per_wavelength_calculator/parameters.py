@@ -20,7 +20,7 @@ DICTIONARY_KEYS = {
     "fem_method": "FEM_method_to_evaluate",
     "minimum_velocity": "minimum_velocity_in_the_domain",
     "cpw_initial": "C_initial",
-    "cpw_accuracy": "C_accuracy",
+    "cpw_resolution": "C_resolution",
     "cpw_max": "C_max",
     "fixed_timestep": "timestep",
 }
@@ -55,8 +55,9 @@ class CpwParameters(BaseModel):
     cpw_initial : float
         Starting cells-per-wavelength. Must meet the error threshold for a
         backward search and exceed it for a forward search.
-    cpw_accuracy : float
-        Resolution of the cells-per-wavelength result.
+    cpw_resolution : float
+        Resolution of the cells-per-wavelength result, given as
+        `"C_resolution"` in the parameters dictionary.
     wave_type : WaveType
         Wave physics. Default is ``WaveType.ISOTROPIC_ACOUSTIC``.
     velocity_profile_type : VelocityProfileType
@@ -107,7 +108,7 @@ class CpwParameters(BaseModel):
     dimension: int
     desired_degree: int
     cpw_initial: float
-    cpw_accuracy: float
+    cpw_resolution: float
     wave_type: WaveType = WaveType.ISOTROPIC_ACOUSTIC
     velocity_profile_type: VelocityProfileType = VelocityProfileType.HOMOGENEOUS
     minimum_velocity: float | None = None

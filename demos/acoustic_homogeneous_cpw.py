@@ -10,7 +10,7 @@ resolution at which the evaluated element matches that accuracy.
 The domain is a periodic box, sized so that no wave from a periodic image
 of the source reaches a receiver before the final time. The search starts
 at ``C_initial``, which must fail the threshold, and steps up until the
-error passes it, then refines the result to ``C_accuracy``.
+error passes it, then refines the result to ``C_resolution``.
 
 Run it with::
 
@@ -109,7 +109,7 @@ def run(
         "desired_degree": degree,
         "C_initial": cpw_initial,
         "C_max": cpw_max,
-        "C_accuracy": 0.1,
+        "C_resolution": 0.1,
         "load_reference": load_reference,
         "save_reference": not load_reference,
         **threshold,

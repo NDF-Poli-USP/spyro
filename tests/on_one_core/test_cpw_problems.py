@@ -35,7 +35,7 @@ CALCULATOR_PARAMETERS = {
     "testing": True,
     "desired_degree": 2,
     "C_initial": 3.0,
-    "C_accuracy": 0.1,
+    "C_resolution": 0.1,
     "accepted_error_threshold": 0.05,
 }
 
@@ -66,8 +66,7 @@ def make_problem(problem_class: type[CpwProblem], **overrides) -> CpwProblem:
 
 def test_interpolate_time_series_keeps_trailing_axes() -> None:
     """Elastic receiver data keeps its receiver and direction axes."""
-    final_time = 1.0
-    source_time = np.linspace(0.0, final_time, 11)
+    source_time = np.linspace(0.0, 1.0, 11)
     values = np.stack(
         [
             np.column_stack([source_time, 2.0 * source_time]),
@@ -76,9 +75,9 @@ def test_interpolate_time_series_keeps_trailing_axes() -> None:
         axis=1,
     )
 
-    interpolated = interpolate_time_series(values, 0.05, final_time=final_time)
+    target_time = np.linspace(0.0, 1.0, 21)
+    interpolated = interpolate_time_series(values, source_time, target_time)
 
-    target_time = np.linspace(0.0, final_time, 21)
     assert interpolated.shape == (21, 2, 2)
     assert np.allclose(interpolated[:, 0, 1], 2.0 * target_time)
     assert np.allclose(interpolated[:, 1, 0], -target_time)
@@ -330,8 +329,7 @@ def test_solve_and_measure_resamples_reference_at_its_times(monkeypatch) -> None
     )
     wave = SimpleNamespace(
         dt=0.01,
-        initial_time=0.0,
-        final_time=1.0,
+        time_vector=receiver_times,
         initialize_physical_parameters=lambda: None,
         forward_solve=lambda: None,
         forward_solution_receivers=np.column_stack([receiver_times, -receiver_times]),

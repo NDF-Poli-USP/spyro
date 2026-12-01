@@ -57,7 +57,7 @@ PROBLEM_PARAMETERS = {
     "testing": True,
     "desired_degree": 2,
     "C_initial": 2.8,
-    "C_accuracy": 0.1,
+    "C_resolution": 0.1,
     "accepted_error_threshold": 0.05,
 }
 

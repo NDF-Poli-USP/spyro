@@ -1,9 +1,7 @@
-"""Test time series interpolation utilities (NumPy docstring style).
+"""Tests for the time axis and the time series interpolation of `spyro.io.time_io`.
 
-This module contains tests for the `interpolate_time_series` function
-from `spyro.io.time_io`. The tests verify interpolation behaviour when
-the target time step is twice the source time step (half the temporal
-resolution).
+The `interpolate_time_series` tests use linear signals, whose interpolated
+values are known exactly.
 """
 
 import numpy as np
@@ -13,142 +11,122 @@ import spyro
 from spyro.io.time_io import Read_time_axis, interpolate_time_series
 
 
-def test_interpolate_time_series_three_receivers_half_dt():
-    """Interpolate a 3-receiver time series to a coarser temporal grid.
+def test_interpolate_time_series_three_receivers_half_dt() -> None:
+    """Interpolate a 3-receiver time series onto a grid with twice the dt."""
+    original_time_vector = np.linspace(0.0, 4.0, 9)
+    desired_time_vector = np.linspace(0.0, 4.0, 5)
 
-    Verifies that linearly-varying signals for three receivers are correctly
-    interpolated when the `target_dt` is twice the `source_dt`. Uses a simple
-    analytic expression so expected values are known exactly.
+    def signals(time_vector: np.ndarray) -> np.ndarray:
+        """Return one linear signal per receiver.
 
-    Notes
-    -----
-    The source time vector is generated with `np.linspace` between
-    `initial_time` and `final_time` with spacing `source_dt`. The
-    interpolation should produce values matching the analytic expressions
-    evaluated on the coarser time grid.
-    """
-    initial_time = 0.0
-    final_time = 4.0
-    source_dt = 0.5
-    num_dt = int(np.round((final_time-initial_time) / source_dt) + 1)
-    target_dt = source_dt * 2.0
+        Parameters
+        ----------
+        time_vector : np.ndarray
+            Sample times.
 
-    time_vector = np.linspace(initial_time, final_time, num_dt)
-
-    values = np.column_stack(
-        [
-            2.0 * time_vector + 1.0,
-            -time_vector + 3.0,
-            0.5 * time_vector - 2.0,
-        ]
-    )
+        Returns
+        -------
+        np.ndarray
+            Signals shaped `(len(time_vector), 3)`.
+        """
+        return np.column_stack(
+            [2.0 * time_vector + 1.0, -time_vector + 3.0, 0.5 * time_vector - 2.0]
+        )
 
     interpolated = interpolate_time_series(
-        values,
-        target_dt=target_dt,
-        initial_time=initial_time,
-        final_time=final_time,
+        signals(original_time_vector), original_time_vector, desired_time_vector
     )
 
-    target_num_dt = int(np.round((final_time-initial_time) / target_dt) + 1)
-    target_time_vector = np.linspace(initial_time, final_time, target_num_dt)
-    expected = np.column_stack(
-        [
-            2.0 * target_time_vector + 1.0,
-            -target_time_vector + 3.0,
-            0.5 * target_time_vector - 2.0,
-        ]
-    )
-
-    assert interpolated.shape == expected.shape
-    assert np.allclose(interpolated, expected)
+    assert interpolated.shape == (5, 3)
+    assert np.allclose(interpolated, signals(desired_time_vector))
 
 
 def test_interpolate_time_series_displacement_shape() -> None:
-    """Interpolate ``(time, receiver, direction)`` data and keep its shape.
+    """Interpolate `(time, receiver, direction)` data and keep its shape.
 
     Each receiver and direction holds a different linear signal, so the
     expected values on the coarser grid are known exactly.
     """
-    initial_time = 0.0
-    final_time = 4.0
-    time_vector = np.linspace(initial_time, final_time, 9)
-    target_time_vector = np.linspace(initial_time, final_time, 5)
+    original_time_vector = np.linspace(0.0, 4.0, 9)
+    desired_time_vector = np.linspace(0.0, 4.0, 5)
 
     slopes = np.arange(1.0, 7.0).reshape(3, 2)
-    values = time_vector[:, None, None] * slopes[None, :, :]
-    expected = target_time_vector[:, None, None] * slopes[None, :, :]
+    values = original_time_vector[:, None, None] * slopes[None, :, :]
+    expected = desired_time_vector[:, None, None] * slopes[None, :, :]
 
     interpolated = interpolate_time_series(
-        values,
-        target_dt=1.0,
-        initial_time=initial_time,
-        final_time=final_time,
+        values, original_time_vector, desired_time_vector
     )
 
     assert interpolated.shape == (5, 3, 2)
     assert np.allclose(interpolated, expected)
 
 
-def test_interpolate_time_series_time_shift() -> None:
-    """Shift the target grid and clamp samples past the end of the data.
-
-    A linear signal sampled with ``time_shift`` should match the signal
-    evaluated at the shifted times, and target times beyond
-    ``final_time`` should take the last data value.
-    """
-    initial_time = 0.0
-    final_time = 4.0
-    time_vector = np.linspace(initial_time, final_time, 9)
-    values = 2.0 * time_vector + 1.0
-    time_shift = 0.25
+def test_interpolate_time_series_clamps_outside_original_times() -> None:
+    """Desired times outside the original ones take its first or last value."""
+    original_time_vector = np.linspace(0.0, 4.0, 9)
+    values = 2.0 * original_time_vector + 1.0
+    desired_time_vector = np.array([-1.0, 0.25, 1.25, 3.75, 4.75])
 
     interpolated = interpolate_time_series(
-        values,
-        target_dt=1.0,
-        initial_time=initial_time,
-        final_time=final_time,
-        time_shift=time_shift,
+        values, original_time_vector, desired_time_vector
     )
 
-    shifted_times = np.minimum(np.arange(5) * 1.0 + time_shift, final_time)
-    expected = 2.0 * shifted_times + 1.0
-
+    clamped_times = np.clip(desired_time_vector, 0.0, 4.0)
     assert interpolated.shape == (5,)
-    assert np.allclose(interpolated, expected)
+    assert np.allclose(interpolated, 2.0 * clamped_times + 1.0)
 
 
-def test_interpolate_time_series_source_times() -> None:
-    """Use the true sample times when they do not span `final_time`.
+def test_interpolate_time_series_uses_original_times() -> None:
+    """Use the true sample times when they do not span the desired times.
 
-    A solver with `dt = 0.3` samples at 0.0, 0.3, 0.6 and 0.9. Passing
-    those times as `source_times`, with `final_time = 1.0`, must recover the
-    linear signal exactly up to the last sample, instead of spreading the
-    samples over [0, 1].
+    A solver with `dt = 0.3` samples at 0.0, 0.3, 0.6 and 0.9. Desired
+    times every 0.25 up to 1.0 must recover the linear signal exactly up to
+    the last sample, instead of spreading the samples over [0, 1].
     """
-    final_time = 1.0
-    source_times = np.arange(4) * 0.3
-    values = 2.0 * source_times + 1.0
+    original_time_vector = np.arange(4) * 0.3
+    values = 2.0 * original_time_vector + 1.0
+    desired_time_vector = np.arange(5) * 0.25
 
     interpolated = interpolate_time_series(
-        values,
-        target_dt=0.25,
-        initial_time=0.0,
-        final_time=final_time,
-        source_times=source_times,
+        values, original_time_vector, desired_time_vector
     )
 
-    target_times = np.minimum(np.arange(5) * 0.25, source_times[-1])
-    assert np.allclose(interpolated, 2.0 * target_times + 1.0)
+    expected_times = np.minimum(desired_time_vector, original_time_vector[-1])
+    assert np.allclose(interpolated, 2.0 * expected_times + 1.0)
 
-    with pytest.raises(ValueError, match="source_times"):
-        interpolate_time_series(
-            values,
-            target_dt=0.25,
-            initial_time=0.0,
-            final_time=final_time,
-            source_times=source_times[:-1],
-        )
+
+@pytest.mark.parametrize(
+    "values, original_time_vector, desired_time_vector, match",
+    [
+        (1.0, [0.0], [0.0], "at least a 1D array"),
+        ([1.0], [0.0], [0.0], "at least two time samples"),
+        ([1.0, 2.0, 3.0], [0.0, 1.0], [0.5], "original_time_vector has shape"),
+        ([1.0, 2.0, 3.0], [0.0, 1.0, 1.0], [0.5], "strictly increasing"),
+        ([1.0, 2.0], [0.0, 1.0], [[0.5]], "desired_time_vector must be 1D"),
+    ],
+)
+def test_interpolate_time_series_rejects_invalid_input(
+    values: float | list[float],
+    original_time_vector: list[float],
+    desired_time_vector: list[float] | list[list[float]],
+    match: str,
+) -> None:
+    """Inconsistent data and time vectors are rejected.
+
+    Parameters
+    ----------
+    values : float or list of float
+        Original data.
+    original_time_vector : list of float
+        Times of the original data.
+    desired_time_vector : list of float or list of list of float
+        Times to interpolate at.
+    match : str
+        Pattern the error message must contain.
+    """
+    with pytest.raises(ValueError, match=match):
+        interpolate_time_series(values, original_time_vector, desired_time_vector)
 
 
 class _TimeAxis(Read_time_axis):
@@ -376,6 +354,6 @@ def test_wave_propagator_extends_final_time() -> None:
 if __name__ == "__main__":
     test_interpolate_time_series_three_receivers_half_dt()
     test_interpolate_time_series_displacement_shape()
-    test_interpolate_time_series_time_shift()
-    test_interpolate_time_series_source_times()
+    test_interpolate_time_series_clamps_outside_original_times()
+    test_interpolate_time_series_uses_original_times()
     test_time_axis_without_dt()
