@@ -5,7 +5,6 @@ import pytest
 import spyro
 
 from spyro.mpi.spyro_mpi import SpyroEnsemble
-from spyro.receivers.Receivers import RECEIVER_STEP_OFFSET
 from spyro.tools.error_measure import MeasureError
 from spyro.utils.analytical_solution_nodal import (
     analytical_explosive_source,
@@ -169,8 +168,7 @@ def test_nodal_analytical_same_for_any_delay_type() -> None:
     """Both delay types give the same wavelet delay.
 
     The same delay, in multiples of the minima distance or in seconds, gives
-    the same receiver data. A time shift was once subtracted from the delay
-    before converting it, which shifted multiples by a fraction of the shift.
+    the same receiver data.
     """
     frequency = 5.0
     multiples = 1.5
@@ -193,64 +191,6 @@ def test_nodal_analytical_same_for_any_delay_type() -> None:
 
     assert np.any(np.abs(from_time) > 1e-3)
     np.testing.assert_allclose(from_multiples, from_time, rtol=0.0, atol=1e-12)
-
-
-def make_analytical_wave() -> SimpleNamespace:
-    """Build a stand-in wave for the nodal analytical solution.
-
-    The delay is long enough for the wavelet to vanish at time 0, so a
-    shifted wavelet is a shifted copy of the unshifted one. With the default
-    delay of 1.5, the cut wavelet start changes the solution by about 1e-5
-    of its peak.
-
-    Returns
-    -------
-    SimpleNamespace
-        Time axis and Ricker settings, with a delay in multiples.
-    """
-    return SimpleNamespace(
-        dt=1e-3,
-        final_time=1.0,
-        frequency=5.0,
-        delay=3.0,
-        delay_type="multiples_of_minimum",
-    )
-
-
-def test_nodal_analytical_default_shift_is_receiver_offset() -> None:
-    """With no time shift, the solution leads by the receiver offset."""
-    wave = make_analytical_wave()
-
-    default = spyro.utils.nodal_homogeneous_analytical(wave, 0.5, 1.5, n_extra=20)
-    explicit = spyro.utils.nodal_homogeneous_analytical(
-        wave, 0.5, 1.5, n_extra=20, time_shift=RECEIVER_STEP_OFFSET * wave.dt
-    )
-
-    np.testing.assert_array_equal(default, explicit)
-
-
-@pytest.mark.parametrize("steps", [1, 2])
-def test_nodal_analytical_time_shift_advances_samples(steps: int) -> None:
-    """A time shift of whole time steps moves the samples by as many indices.
-
-    Parameters
-    ----------
-    steps : int
-        Time shift, in time steps.
-    """
-    wave = make_analytical_wave()
-
-    unshifted = spyro.utils.nodal_homogeneous_analytical(
-        wave, 0.5, 1.5, n_extra=20, time_shift=0.0
-    )
-    shifted = spyro.utils.nodal_homogeneous_analytical(
-        wave, 0.5, 1.5, n_extra=20, time_shift=steps * wave.dt
-    )
-
-    assert np.any(np.abs(unshifted) > 1e-3)
-    np.testing.assert_allclose(
-        shifted[:-steps], unshifted[steps:], rtol=0.0, atol=1e-12
-    )
 
 
 if __name__ == "__main__":

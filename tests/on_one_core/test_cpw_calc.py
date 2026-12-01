@@ -57,7 +57,7 @@ def test_acoustic_cpw_search_quads() -> None:
     )
     wave = calculator.initial_wave
     reference = calculator.reference_solution
-    assert reference.shape == (round(wave.final_time / wave.dt) + 1, 4)
+    assert reference.shape == (wave.number_of_timesteps, 4)
 
     # Each receiver peaks just after the delayed direct arrival
     source = np.asarray(wave.source_locations[0])

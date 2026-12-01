@@ -17,7 +17,6 @@ from .input_models import (
 )
 from .parameters import CpwParameters
 from .wave_physics import ACOUSTIC, WavePhysics
-from ...receivers.Receivers import RECEIVER_STEP_OFFSET
 from ...solvers.wave import Wave
 from ...utils.typing import VelocityProfileType, WaveType
 
@@ -151,21 +150,6 @@ class CpwProblem(ABC):
         """
         wavelength = self.minimum_wavelength_velocity / self.mesh_frequency
         wave.set_mesh(input_mesh_parameters={"edge_length": wavelength / cpw})
-
-    def reference_time_shift(self, wave: Wave) -> float:
-        """Return the time shift applied when resampling the reference.
-
-        Parameters
-        ----------
-        wave : Wave
-            Wave object of the forward solve.
-
-        Returns
-        -------
-        float
-            0.0, no shift.
-        """
-        return 0.0
 
     @abstractmethod
     def model_dictionary(self, method: str, degree: int) -> dict:
@@ -320,25 +304,6 @@ class AcousticHomogeneousProblem(HomogeneousCpwProblem):
             "velocity": self.minimum_wavelength_velocity,
         }
 
-    def reference_time_shift(self, wave: Wave) -> float:
-        """Return the receiver time offset of the forward solve.
-
-        The analytical reference holds the field at its time labels, while
-        the receiver data leads them by
-        :data:`~spyro.receivers.Receivers.RECEIVER_STEP_OFFSET` solver steps.
-
-        Parameters
-        ----------
-        wave : Wave
-            Wave object of the forward solve.
-
-        Returns
-        -------
-        float
-            `RECEIVER_STEP_OFFSET * wave.dt`.
-        """
-        return RECEIVER_STEP_OFFSET * wave.dt
-
     def analytical_solution(self, wave: Wave) -> np.ndarray:
         """Compute the acoustic analytical receiver data.
 
@@ -350,19 +315,16 @@ class AcousticHomogeneousProblem(HomogeneousCpwProblem):
         Returns
         -------
         np.ndarray
-            Pressure at the receivers at the time labels `i * wave.dt`, with
-            no receiver offset, shaped `(n_time, n_receivers)`.
+            Pressure at the receivers at the times of `wave.time_vector`,
+            shaped `(n_time, n_receivers)`.
         """
         velocity = self.minimum_wavelength_velocity
-        num_t = round(wave.final_time / wave.dt) + 1
-        analytical = np.zeros((num_t, wave.number_of_receivers))
+        analytical = np.zeros((wave.number_of_timesteps, wave.number_of_receivers))
         source = np.asarray(wave.source_locations[0])
         for i, receiver in enumerate(wave.receiver_locations):
             offset = np.linalg.norm(np.asarray(receiver) - source)
-            # Without the receiver offset, which depends on the solver time
-            # step and is applied when the reference is resampled
             analytical[:, i] = spyro.utils.nodal_homogeneous_analytical(
-                wave, offset, velocity, time_shift=0.0
+                wave, offset, velocity
             )
         return analytical
 
