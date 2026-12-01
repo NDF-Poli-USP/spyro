@@ -568,6 +568,22 @@ def test_stages_with_checkpointing_match_without(adjoint_type: AdjointType) -> N
     np.testing.assert_allclose(histories[1], histories[0], rtol=1e-10)
 
 
+def test_tao_reasons_name_the_converged_reasons() -> None:
+    """TAO's converged reasons are named, as ints or as petsc4py's enum.
+
+    The reasons do not depend on the problem, so a solver that is built without
+    one is enough to read them.
+    """
+    from petsc4py import PETSc
+
+    from spyro.tools import optimization
+
+    reasons = optimization.TAOSolver.__new__(optimization.TAOSolver)._tao_reasons
+    gatol = PETSc.TAO.ConvergedReason.CONVERGED_GATOL
+    assert reasons[gatol] == "CONVERGED_GATOL"
+    assert reasons[int(gatol)] == "CONVERGED_GATOL"
+
+
 def test_spatial_shots_are_summed(tmp_path: object) -> None:
     """Several shots on one ensemble member add up, stored or recomputed.
 
