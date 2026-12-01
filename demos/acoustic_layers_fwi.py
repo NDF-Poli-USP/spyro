@@ -211,9 +211,8 @@ def run_fwi():
     # Since the shot record is using a different timestep than our guess model we have to interpolate the time series into our desired timestep
     fwi_obj.real_shot_record = spyro.io.time_io.interpolate_time_series(
         fwi_obj.real_shot_record,
-        simulation_dt,
-        0.0,
-        final_time,
+        np.linspace(0.0, final_time, len(fwi_obj.real_shot_record)),
+        np.arange(round(final_time / simulation_dt) + 1) * simulation_dt,
     )
 
     # Setting up initial guess problem. Since our mesh is adapted to our segy file
