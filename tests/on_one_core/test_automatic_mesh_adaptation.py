@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 import firedrake as fire
+from checkpoint_schedules import StorageType
 
 femwavemesh = pytest.importorskip("femwavemesh")
 from femwavemesh import (  # noqa: E402
@@ -327,6 +328,60 @@ def test_pilot_adjoint_identity_quick(cpw_mesh: str, damping: bool) -> None:
     assert result.identity_ratios[0] == pytest.approx(-1.0, abs=1e-8)
     if fire.COMM_WORLD.rank == 0:
         assert result.indicators.shape == (1, result.centroids.shape[0])
+
+
+@pytest.mark.parametrize(
+    "snapshots, storage", [(20, StorageType.RAM), (7, StorageType.DISK)]
+)
+def test_checkpointed_pilot_matches_stored(
+    cpw_mesh: str, snapshots: int, storage: StorageType
+) -> None:
+    """A checkpointed coarse forward gives the indicator of the stored one.
+
+    The reverse sweep recomputes the coarse states between checkpoints and
+    hands the refined adjoint the same three states per step, so the trace
+    error, the indicator, the identity and the source term are those of the
+    path that stores every state.
+
+    Parameters
+    ----------
+    cpw_mesh : str
+        Mesh fixture.
+    snapshots : int
+        Checkpoints kept by the schedule.
+    storage : checkpoint_schedules.StorageType
+        Where they are kept.
+    """
+    case = dictionary(final_time=0.35, damping=True)
+    stored = TwoLevelPilot(case, two_layer, window=late_window).run(
+        cpw_mesh, compute_indicator=True
+    )
+    pilot = TwoLevelPilot(
+        case,
+        two_layer,
+        window=late_window,
+        checkpoint_snapshots=snapshots,
+        checkpoint_storage=storage,
+    )
+    checkpointed = pilot.run(cpw_mesh, compute_indicator=True)
+    assert checkpointed.trace_errors[0] == pytest.approx(
+        stored.trace_errors[0], rel=1e-12
+    )
+    assert checkpointed.identity_ratios[0] == pytest.approx(
+        stored.identity_ratios[0], rel=1e-12
+    )
+    assert checkpointed.source_terms[0] == pytest.approx(
+        stored.source_terms[0], rel=1e-12
+    )
+    counters = checkpointed.checkpointing[0]
+    assert counters["recomputed_steps"] > 0 and counters["peak_saved_bytes"] > 0
+    assert (
+        counters["forward_steps"] == checkpointed.steps + counters["recomputed_steps"]
+    )
+    assert stored.checkpointing == {}
+    if fire.COMM_WORLD.rank == 0:
+        difference = np.abs(checkpointed.indicators - stored.indicators).max()
+        assert difference <= 1e-12 * np.abs(stored.indicators).max()
 
 
 def test_shot_records_reproduce_pilot_error(cpw_mesh: str) -> None:
