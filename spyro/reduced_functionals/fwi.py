@@ -355,8 +355,8 @@ class _UFLMisfit:
             The functional of those controls, the others held where they
             stand.
         """
-        return EnsembleReducedFunctional(
-            _UFLReducedFunctional(self, names), None, self.wave.comm
+        return _ensemble_reduced_functional(
+            _UFLReducedFunctional(self, names), self.wave.comm
         )
 
     def _write(self, values: PhysicalParameters) -> None:
@@ -662,6 +662,60 @@ class _UFLReducedFunctional(AbstractReducedFunctional):
             Always.
         """
         raise NotImplementedError("The UFL-derived adjoint has no Hessian action.")
+
+
+class _UFLEnsembleReducedFunctional(EnsembleReducedFunctional):
+    """The UFL-derived misfit summed over the members of an ensemble.
+
+    The fallback of :func:`_ensemble_reduced_functional` for a Firedrake whose
+    ``EnsembleReducedFunctional`` builds its local functional from a pyadjoint
+    tape. The UFL-derived adjoint records none, so the local functional is
+    given instead; summing the members' values and derivatives is left to the
+    base class.
+
+    Parameters
+    ----------
+    local : _UFLReducedFunctional
+        This member's misfit.
+    ensemble : firedrake.Ensemble
+        The ensemble the shots are distributed over.
+    """
+
+    def __init__(self, local: _UFLReducedFunctional, ensemble: fire.Ensemble) -> None:
+        self.local_reduced_functional = local
+        self.ensemble = ensemble
+        self.scatter_control = True
+        self.gather_functional = None
+
+
+def _ensemble_reduced_functional(
+    local: _UFLReducedFunctional, ensemble: fire.Ensemble
+) -> EnsembleReducedFunctional:
+    """Sum a member's UFL-derived misfit over the ensemble.
+
+    A Firedrake whose ``EnsembleReducedFunctional`` accepts an existing reduced
+    functional (with no control) wraps it directly. A released Firedrake
+    passes its first argument to pyadjoint's ``ReducedFunctional``, which
+    raises ``TypeError`` before building anything for a functional recorded on
+    no tape; :class:`_UFLEnsembleReducedFunctional` then sets the same local
+    functional itself.
+
+    Parameters
+    ----------
+    local : _UFLReducedFunctional
+        This member's misfit.
+    ensemble : firedrake.Ensemble
+        The ensemble the shots are distributed over.
+
+    Returns
+    -------
+    firedrake.adjoint.EnsembleReducedFunctional
+        The misfit summed over the members.
+    """
+    try:
+        return EnsembleReducedFunctional(local, None, ensemble)
+    except TypeError:
+        return _UFLEnsembleReducedFunctional(local, ensemble)
 
 
 class FWIReducedFunctional(AbstractReducedFunctional):

@@ -584,6 +584,63 @@ def test_tao_reasons_name_the_converged_reasons() -> None:
     assert reasons[int(gatol)] == "CONVERGED_GATOL"
 
 
+def test_ufl_ensemble_on_a_released_firedrake(monkeypatch: object) -> None:
+    """The UFL-derived misfit is summed over the ensemble on any Firedrake.
+
+    A released Firedrake builds a pyadjoint ``ReducedFunctional`` from the
+    first argument of ``EnsembleReducedFunctional``, which refuses a misfit
+    recorded on no tape. That constructor is imitated here, so the fallback of
+    ``_ensemble_reduced_functional`` runs whichever Firedrake is installed, and
+    its value and derivative are checked against the automated adjoint.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Replaces Firedrake's constructor in spyro's module.
+    """
+    from pyadjoint import ReducedFunctional
+
+    from spyro.reduced_functionals import fwi as fwi_module
+
+    reference = build_inversion(False).reduced_functional(adjoint_type=AUTOMATED)
+    value = reference.value
+    derivative = reference.derivative()
+
+    class Released(fwi_module.EnsembleReducedFunctional):
+        """``EnsembleReducedFunctional`` as a released Firedrake builds it.
+
+        Parameters
+        ----------
+        functional : object
+            The local functional, wrapped in a pyadjoint ``ReducedFunctional``.
+        control : object
+            Its controls.
+        ensemble : firedrake.Ensemble
+            The ensemble the shots are distributed over.
+        **kwargs : object
+            The other arguments of Firedrake's constructor.
+        """
+
+        def __init__(
+            self,
+            functional: object,
+            control: object,
+            ensemble: object,
+            **kwargs: object,
+        ) -> None:
+            ReducedFunctional(functional, control)
+            super().__init__(functional, control, ensemble, **kwargs)
+
+    monkeypatch.setattr(fwi_module, "EnsembleReducedFunctional", Released)
+    functional = build_inversion(False).reduced_functional(adjoint_type=UFL)
+    assert type(functional._functional) is fwi_module._UFLEnsembleReducedFunctional
+    assert functional.value == pytest.approx(value, rel=1e-12, abs=0.0)
+    # Evaluated through the ensemble reduction, at the same point.
+    resummed = functional(current_point(functional))
+    assert resummed == pytest.approx(value, rel=1e-12, abs=0.0)
+    assert relative_error(functional.derivative(), derivative) <= 1e-10
+
+
 def test_spatial_shots_are_summed(tmp_path: object) -> None:
     """Several shots on one ensemble member add up, stored or recomputed.
 
