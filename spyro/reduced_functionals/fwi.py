@@ -355,8 +355,8 @@ class _UFLMisfit:
             The functional of those controls, the others held where they
             stand.
         """
-        return _UFLEnsembleReducedFunctional(
-            _UFLReducedFunctional(self, names), self.wave.comm
+        return EnsembleReducedFunctional(
+            _UFLReducedFunctional(self, names), None, self.wave.comm
         )
 
     def _write(self, values: PhysicalParameters) -> None:
@@ -662,29 +662,6 @@ class _UFLReducedFunctional(AbstractReducedFunctional):
             Always.
         """
         raise NotImplementedError("The UFL-derived adjoint has no Hessian action.")
-
-
-class _UFLEnsembleReducedFunctional(EnsembleReducedFunctional):
-    """The UFL-derived misfit summed over the members of an ensemble.
-
-    Firedrake's ``EnsembleReducedFunctional`` builds its local functional from
-    a pyadjoint tape. The UFL-derived adjoint records none, so the local
-    functional is given instead; summing the members' values and
-    derivatives is left to the base class.
-
-    Parameters
-    ----------
-    local : _UFLReducedFunctional
-        This member's misfit.
-    ensemble : firedrake.Ensemble
-        The ensemble the shots are distributed over.
-    """
-
-    def __init__(self, local: _UFLReducedFunctional, ensemble: fire.Ensemble) -> None:
-        self.local_reduced_functional = local
-        self.ensemble = ensemble
-        self.scatter_control = True
-        self.gather_functional = None
 
 
 class FWIReducedFunctional(AbstractReducedFunctional):

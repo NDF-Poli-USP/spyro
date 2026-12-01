@@ -20,15 +20,19 @@ from ..reduced_functionals.lumped_l2 import _inverse_sqrt_lumped_mass
 from ..utils.physical_parameters import as_list
 
 
-# pyadjoint's TAOSolver._tao_reasons reads PETSc.TAO.Reason, which petsc4py 3.26
-# removed in favour of PETSc.TAO.ConvergedReason. PETSc.TAO is an immutable C
-# extension type that cannot be used as an attribute alias; instead the property
-# is overridden in the pyadjoint's TAOSolver class.
+# pyadjoint's TAOSolver._tao_reasons reads PETSc.TAO.Reason up to its 2026.10.0
+# release, and petsc4py 3.26 removed that name in favour of
+# PETSc.TAO.ConvergedReason. PETSc.TAO is an immutable C extension type that
+# cannot be used as an attribute alias; instead, the property of pyadjoint's
+# TAOSolver class is replaced with the one of pyadjoint's main branch. It keeps
+# the attributes as they are, without int(): in newer petsc4py, ConvergedReason
+# is an IntEnum, whose dir() also lists the methods of int. Remove this once
+# spyro requires a pyadjoint release that reads PETSc.TAO.ConvergedReason.
 from petsc4py import PETSc
 if not hasattr(PETSc.TAO, "Reason") and hasattr(PETSc.TAO, "ConvergedReason"):
     def _tao_reasons(self, _PETSc=PETSc):
         return {
-            int(getattr(_PETSc.TAO.ConvergedReason, key)): key
+            getattr(_PETSc.TAO.ConvergedReason, key): key
             for key in dir(_PETSc.TAO.ConvergedReason)
             if not key.startswith("_")
         }
