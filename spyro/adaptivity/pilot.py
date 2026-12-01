@@ -57,22 +57,28 @@ import gc
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 
 import numpy as np
 import firedrake as fire
 import ufl
+from checkpoint_schedules import StorageType
 from firedrake.progress_bar import ProgressBar
 
 from ..domains.space import create_function_space
 from ..solvers.acoustic_wave import AcousticWave
 from ..solvers.elastic_wave.isotropic_wave import IsotropicWave
 from ..solvers.backward_time_integration import backward_wave_propagator
+from ..solvers.checkpointing import State, assign_state, checkpoint_schedule
+from ..solvers.ufl_adjoint_stepper import UFLAdjointStepper
 from ..utils.typing import AdjointType
+from .axes import read_mesh
 
 #: ``window(times, shot)`` returns a boolean array ``(n_times, n_receivers)``.
 Window = Callable[[np.ndarray, int], np.ndarray]
-#: ``field(z, x)`` returns a material property at the points.
-Field = Callable[[np.ndarray, np.ndarray], np.ndarray]
+#: ``field(z, x)`` in 2D, ``field(z, x, y)`` in 3D, returns a material
+#: property at the points.
+Field = Callable[..., np.ndarray]
 
 
 @dataclass
@@ -97,8 +103,11 @@ class PilotResult:
         Wall time of the refined forward, the coarse forward and the adjoint
         (including the indicator) of each shot.
     centroids : numpy.ndarray or None
-        Refined-cell centroids ``(z, x)``, gathered on rank 0 when an
-        indicator was computed.
+        Refined-cell centroids ``(z, x)``, or ``(z, x, y)`` in 3D, gathered
+        on rank 0 when an indicator was computed.
+    volumes : numpy.ndarray or None
+        Volumes (areas in 2D) of the refined cells, in the order of
+        ``centroids``.
     indicators : numpy.ndarray or None
         Cell indicator of each shot, ``(n_shots, n_cells)``, on rank 0.
     identity_ratios : dict of int to float
@@ -115,6 +124,11 @@ class PilotResult:
     records : dict of int to tuple of numpy.ndarray
         Coarse and refined receiver records of each shot, kept only when the
         pilot was built with ``keep_records``.
+    checkpointing : dict of int to dict
+        For each shot whose coarse forward was checkpointed (see
+        ``checkpoint_snapshots`` of :class:`TwoLevelPilot`), the counters of
+        its :class:`~spyro.solvers.checkpointing.CheckpointManager`:
+        ``peak_saved_bytes``, ``forward_steps`` and ``recomputed_steps``.
     """
 
     mesh_file: str
@@ -125,12 +139,14 @@ class PilotResult:
     trace_errors: dict[int, float] = field(default_factory=dict)
     seconds: dict[int, list[float]] = field(default_factory=dict)
     centroids: np.ndarray | None = None
+    volumes: np.ndarray | None = None
     indicators: np.ndarray | None = None
     identity_ratios: dict[int, float] = field(default_factory=dict)
     source_terms: dict[int, float] = field(default_factory=dict)
     adjoint_shots: list[int] = field(default_factory=list)
     repeated_shots: list[int] = field(default_factory=list)
     records: dict[int, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
+    checkpointing: dict[int, dict[str, int]] = field(default_factory=dict)
 
     @property
     def worst_trace_error(self) -> float:
@@ -144,9 +160,9 @@ class PilotResult:
         return max(self.trace_errors.values())
 
 
-def nodal_velocity(function_space: fire.FunctionSpace,
-                   velocity: Callable[[np.ndarray, np.ndarray], np.ndarray]
-                   ) -> fire.Function:
+def nodal_velocity(
+    function_space: fire.FunctionSpace, velocity: Field
+) -> fire.Function:
     """Sample a material callable at the nodes of a function space.
 
     Parameters
@@ -154,8 +170,8 @@ def nodal_velocity(function_space: fire.FunctionSpace,
     function_space : firedrake.FunctionSpace
         Scalar Lagrange-type space (e.g. KMV).
     velocity : callable
-        ``velocity(z, x)`` returning the property (a velocity, a density) at
-        the points.
+        ``velocity(z, x)`` in 2D, ``velocity(z, x, y)`` in 3D, returning the
+        property (a velocity, a density) at the points.
 
     Returns
     -------
@@ -168,7 +184,7 @@ def nodal_velocity(function_space: fire.FunctionSpace,
     ).interpolate(mesh.coordinates)
     c = fire.Function(function_space, name="velocity")
     points = coordinates.dat.data_ro_with_halos
-    c.dat.data_with_halos[:] = velocity(points[:, 0], points[:, 1])
+    c.dat.data_with_halos[:] = velocity(*points.T)
     return c
 
 
@@ -180,8 +196,9 @@ def broken_nodes(
     The broken space has the same element as ``function_space`` but no
     continuity: a node shared by several elements has one value in each. To
     tell them apart, each value is placed a tiny step from its node towards
-    the centre of its element, so a model with a jump on an edge of the mesh
-    (an interface the mesh conforms to) gives each side its own value.
+    the centre of its element, so a model with a jump on an edge (in 3D, a
+    face) of the mesh, an interface the mesh conforms to, gives each side its
+    own value.
 
     Parameters
     ----------
@@ -191,8 +208,8 @@ def broken_nodes(
     Returns
     -------
     tuple
-        The broken space and the points ``(n_values, 2)`` in ``(z, x)``,
-        locally owned values and halos.
+        The broken space and the points, ``(n_values, 2)`` in ``(z, x)`` or
+        ``(n_values, 3)`` in ``(z, x, y)``, locally owned values and halos.
     """
     mesh = function_space.mesh()
     element = fire.BrokenElement(function_space.ufl_element())
@@ -211,7 +228,7 @@ def broken_nodes(
 
 def broken_velocity(
     function_space: fire.FunctionSpace,
-    velocity: Callable[[np.ndarray, np.ndarray], np.ndarray],
+    velocity: Field,
 ) -> fire.Function:
     """Sample a material callable element by element.
 
@@ -225,8 +242,9 @@ def broken_velocity(
     function_space : firedrake.FunctionSpace
         Scalar Lagrange-type space (e.g. KMV).
     velocity : callable
-        ``velocity(z, x)``; for a jump to be sharp it must itself be sharp
-        at the interface (see ``VelocityGrid``'s ``fixed_layer``).
+        ``velocity(z, x)`` in 2D, ``velocity(z, x, y)`` in 3D; for a jump to
+        be sharp it must itself be sharp at the interface (see the
+        ``fixed_layer`` of ``VelocityGrid`` and ``VelocityGrid3D``).
 
     Returns
     -------
@@ -235,7 +253,7 @@ def broken_velocity(
     """
     broken, points = broken_nodes(function_space)
     c = fire.Function(broken, name="velocity")
-    c.dat.data_with_halos[:] = velocity(points[:, 0], points[:, 1])
+    c.dat.data_with_halos[:] = velocity(*points.T)
     return c
 
 
@@ -306,7 +324,7 @@ class _ReceiverSampler:
     function_space : firedrake.FunctionSpace
         Space of the sampled field.
     receivers : numpy.ndarray
-        Receiver coordinates ``(z, x)``.
+        Receiver coordinates ``(z, x)``, or ``(z, x, y)`` in 3D.
     vector : bool, optional
         The field is a vector (elastic displacement). Default ``False``.
     """
@@ -354,10 +372,13 @@ class TwoLevelPilot:
         spyro model dictionary describing options, acquisition (all sources),
         time axis and boundary conditions. Its mesh entries are replaced by
         the pilot's meshes and its time step by the common pilot time step.
+        Coordinates are spyro's: ``(z, x)`` in 2D, ``(z, x, y)`` in 3D.
     velocity : callable or mapping
-        Acoustic: ``velocity(z, x)``. Elastic: ``{"density": rho,
-        "p_wave_velocity": vp, "s_wave_velocity": vs}`` of such callables.
-        Sampled at the nodes of the scalar space of both meshes.
+        Acoustic: ``velocity(z, x)``, or ``velocity(z, x, y)`` in 3D (see
+        :func:`~spyro.adaptivity.axes.spyro_velocity` for a model sampled in
+        ``(x, y, z)``). Elastic: ``{"density": rho, "p_wave_velocity": vp,
+        "s_wave_velocity": vs}`` of such callables. Sampled at the nodes of
+        the scalar space of both meshes.
     window : callable, optional
         Time-receiver window of the trace error and of the adjoint functional,
         ``window(times, shot)``. ``None`` uses the full traces.
@@ -386,6 +407,24 @@ class TwoLevelPilot:
         gathered on every member. The number of shots must be a multiple of
         the number of members. ``None`` (the default) propagates every shot
         on all the processes.
+    checkpoint_snapshots : int, optional
+        Checkpoint the coarse forward of a shot with an adjoint instead of
+        storing all its states: a
+        :class:`~checkpoint_schedules.MixedCheckpointSchedule` keeps this
+        many restart pairs, and the reverse sweep of the refined adjoint
+        recomputes the coarse states in between (see
+        :mod:`spyro.solvers.checkpointing`). ``None`` (the default) stores
+        every coarse state.
+    checkpoint_storage : checkpoint_schedules.StorageType, optional
+        Where the checkpoints are kept, ``RAM`` (the default) or ``DISK``
+        (in the system's temporary directory). Ignored without
+        ``checkpoint_snapshots``.
+    dt_rule : callable, optional
+        ``dt_rule(critical)`` gives the common time step from the critical
+        step of the refined mesh, instead of ``dt_fraction * critical``; for
+        instance a step that divides the output interval, as the article's
+        code chooses it, or a fixed step. ``None`` (the default) uses
+        ``dt_fraction``.
 
     Raises
     ------
@@ -394,6 +433,12 @@ class TwoLevelPilot:
         here.
     ValueError
         If shots cannot be shared equally.
+
+    Notes
+    -----
+    A mesh file is read by :func:`~spyro.adaptivity.axes.read_mesh`: a 3D
+    femwavemesh mesh, written in ``(x, y, z)``, is permuted into spyro's
+    ``(z, x, y)``.
     """
 
     def __init__(
@@ -407,18 +452,24 @@ class TwoLevelPilot:
         keep_records: bool = False,
         discontinuous_velocity: bool = False,
         ensemble: fire.Ensemble | None = None,
+        checkpoint_snapshots: int | None = None,
+        checkpoint_storage: StorageType = StorageType.RAM,
+        dt_rule: Callable[[float], float] | None = None,
     ) -> None:
         abc = dictionary.get("absorving_boundary_conditions", {})
         if abc.get("status", False) and str(abc.get("abc_type")).lower() == "pml":
             raise NotImplementedError("The adjoint indicator does not support PML.")
         if accumulate_every < 1:
             raise ValueError("accumulate_every must be a positive integer.")
+        self.checkpoint_snapshots = checkpoint_snapshots
+        self.checkpoint_storage = checkpoint_storage
         self.discontinuous_velocity = discontinuous_velocity
         self.dictionary = copy.deepcopy(dictionary)
         self.velocity = velocity
         self.elastic = isinstance(velocity, Mapping)
         self.window = window
         self.dt_fraction = dt_fraction
+        self.dt_rule = dt_rule
         self.accumulate_every = accumulate_every
         self.progress_bar = progress_bar
         self.keep_records = keep_records
@@ -581,7 +632,7 @@ class TwoLevelPilot:
         Parameters
         ----------
         mesh_file : str
-            Gmsh file in spyro's ``(z, x)`` convention.
+            femwavemesh gmsh file (see :func:`~spyro.adaptivity.axes.read_mesh`).
         levels : int, optional
             Number of uniform refinements. Default ``0``.
 
@@ -593,7 +644,7 @@ class TwoLevelPilot:
         # Every spyro wave installs a new ensemble and drops the previous one,
         # so the meshes live on an ensemble held by the pilot.
         self._ensemble = self._wave(0, None).comm
-        mesh = fire.Mesh(str(mesh_file), comm=self._ensemble.comm)
+        mesh = read_mesh(mesh_file, self._ensemble.comm)
         if levels == 0:
             return [mesh]
         return list(fire.MeshHierarchy(mesh, levels))
@@ -679,7 +730,8 @@ class TwoLevelPilot:
         Parameters
         ----------
         mesh_file : str
-            Coarse mesh (gmsh file in spyro's ``(z, x)`` convention).
+            Coarse mesh, a femwavemesh gmsh file (see
+            :func:`~spyro.adaptivity.axes.read_mesh`).
         compute_indicator : bool, optional
             Also compute the adjoint indicator. Default ``False``.
         skip_indicator_below : float, optional
@@ -704,7 +756,7 @@ class TwoLevelPilot:
         # so the meshes live on an ensemble held here for the whole run.
         ensemble = self._wave(0, None).comm
         comm = ensemble.comm
-        hierarchy = fire.MeshHierarchy(fire.Mesh(str(mesh_file), comm=comm), 1)
+        hierarchy = fire.MeshHierarchy(read_mesh(mesh_file, comm), 1)
         coarse_mesh, fine_mesh = hierarchy[0], hierarchy[1]
         result = self._new_result(str(mesh_file), coarse_mesh, fine_mesh)
 
@@ -747,10 +799,16 @@ class TwoLevelPilot:
         space = fire.VectorFunctionSpace(fine_mesh, "DG", 0)
         centroids = fire.Function(space).interpolate(
             fire.SpatialCoordinate(fine_mesh)).dat.data_ro.copy()
+        volumes = (
+            fire.Function(fire.FunctionSpace(fine_mesh, "DG", 0))
+            .interpolate(fire.CellVolume(fine_mesh))
+            .dat.data_ro.copy()
+        )
         local = np.array([cells[shot] for shot in self.local_shots])
-        gathered = comm.gather((centroids, local), root=0)
+        gathered = comm.gather((centroids, local, volumes), root=0)
         if comm.rank == 0:
             centroids = np.concatenate([g[0] for g in gathered])
+            volumes = np.concatenate([g[2] for g in gathered])
             member = dict(
                 zip(self.local_shots, np.concatenate([g[1] for g in gathered], axis=1))
             )
@@ -767,6 +825,7 @@ class TwoLevelPilot:
                 )
             if member:
                 result.centroids = centroids
+                result.volumes = volumes
                 result.indicators = np.array([member[shot] for shot in sorted(member)])
         return result
 
@@ -791,6 +850,7 @@ class TwoLevelPilot:
             "identity_ratios",
             "source_terms",
             "records",
+            "checkpointing",
         ):
             setattr(result, name, self.gather_shots(getattr(result, name)))
         for name in ("adjoint_shots", "repeated_shots"):
@@ -814,11 +874,16 @@ class TwoLevelPilot:
         -------
         PilotResult
             Empty result whose time step is ``dt_fraction`` of the critical
-            step of the refined mesh.
+            step of the refined mesh, or given by ``dt_rule``.
         """
         coarse = self._wave(0, coarse_mesh)
         fine = self._wave(0, fine_mesh)
-        dt = self.dt_fraction * _critical_time_step(fine)
+        critical = _critical_time_step(fine)
+        dt = (
+            self.dt_fraction * critical
+            if self.dt_rule is None
+            else float(self.dt_rule(critical))
+        )
         result = PilotResult(mesh_file=mesh_file,
                              dofs_coarse=coarse.function_space.dim(),
                              dofs_fine=fine.function_space.dim(),
@@ -860,8 +925,20 @@ class TwoLevelPilot:
         fine = self._wave(shot, fine_mesh)
         coarse.dt = result.dt
         fine.dt = result.dt
-        coarse.store_forward_time_steps = compute_indicator
+        checkpointed = compute_indicator and self.checkpoint_snapshots is not None
+        coarse.store_forward_time_steps = compute_indicator and not checkpointed
         mask = self._mask(shot, result.steps, result.dt)
+        record = None
+        if checkpointed:
+            record, observer = self._prolonged_record(fine, result.steps)
+            coarse.enable_checkpointing(
+                partial(
+                    checkpoint_schedule,
+                    snapshots=self.checkpoint_snapshots,
+                    storage=self.checkpoint_storage,
+                ),
+                observer=observer,
+            )
 
         t0 = time.perf_counter()
         coarse.forward_solve()
@@ -869,10 +946,20 @@ class TwoLevelPilot:
         cell_values, t_adjoint = None, 0.0
         if compute_indicator:
             cell_values, t_adjoint = self._refined_with_adjoint(
-                shot, coarse, fine, mask, result, skip_below)
+                shot, coarse, fine, mask, result, skip_below, record
+            )
         else:
             fine.forward_solve()
         t2 = time.perf_counter()
+        manager = coarse.checkpoint_manager
+        if manager is not None:
+            # A skipped adjoint leaves the checkpoints of the forward behind.
+            manager.close()
+            result.checkpointing[shot] = {
+                "peak_saved_bytes": manager.peak_saved_bytes,
+                "forward_steps": manager.forward_steps,
+                "recomputed_steps": manager.recomputed_steps,
+            }
 
         result.trace_errors[shot] = self._trace_error(coarse, fine, mask)
         if self.keep_records:
@@ -919,12 +1006,71 @@ class TwoLevelPilot:
         reference = np.where(mask, d_fine, 0.0)
         return float(np.linalg.norm(difference) / np.linalg.norm(reference))
 
-    def _refined_with_adjoint(self, shot: int,
-                              coarse: AcousticWave | IsotropicWave,
-                              fine: AcousticWave | IsotropicWave,
-                              mask: np.ndarray,
-                              result: PilotResult, skip_below: float | None = None
-                              ) -> tuple[np.ndarray | None, float]:
+    def _prolonged_record(
+        self, fine: AcousticWave | IsotropicWave, steps: int
+    ) -> tuple[np.ndarray, Callable[[int, fire.Function], None]]:
+        """Record of the prolonged coarse trajectory, filled as it is computed.
+
+        With a checkpointed coarse forward the states are not kept, so the
+        receivers of the refined mesh sample each state while the forward
+        computes it, through the observer of
+        :meth:`~spyro.solvers.wave.Wave.enable_checkpointing`.
+
+        Parameters
+        ----------
+        fine : AcousticWave or IsotropicWave
+            Refined wave, whose space receives the prolonged states.
+        steps : int
+            Number of time steps of the forward.
+
+        Returns
+        -------
+        record : numpy.ndarray
+            ``(steps, n_receivers)`` (with a trailing component axis for the
+            elastic wave), zero until the forward runs.
+        observer : callable
+            ``observer(step, state)`` for the coarse forward.
+        """
+        sampler = _ReceiverSampler(
+            fine.function_space, self.receivers, vector=self.elastic
+        )
+        components = (fine.dimension,) if self.elastic else ()
+        record = np.zeros((steps, len(self.receivers)) + components)
+        prolonged = fire.Function(fine.function_space)
+
+        def observer(step: int, state: fire.Function) -> None:
+            """Sample the prolonged state that a coarse forward step computed.
+
+            Parameters
+            ----------
+            step : int
+                Forward step.
+            state : firedrake.Function
+                Coarse state after the step, at ``(step + 1) dt``.
+
+            Returns
+            -------
+            None
+                Row ``step + 1`` of the record is filled.
+            """
+            # Row n samples the state at n * dt; row 0 is the zero initial
+            # condition and the state after the last step is not recorded.
+            if step + 1 < steps:
+                fire.prolong(state, prolonged)
+                record[step + 1] = sampler(prolonged)
+
+        return record, observer
+
+    def _refined_with_adjoint(
+        self,
+        shot: int,
+        coarse: AcousticWave | IsotropicWave,
+        fine: AcousticWave | IsotropicWave,
+        mask: np.ndarray,
+        result: PilotResult,
+        skip_below: float | None = None,
+        record: np.ndarray | None = None,
+    ) -> tuple[np.ndarray | None, float]:
         """Refined forward, its implemented adjoint and the cell indicator.
 
         The indicator is accumulated from a callback on each step of spyro's
@@ -932,12 +1078,21 @@ class TwoLevelPilot:
         exists and no adjoint trajectory is kept. No gradient is computed, so
         the refined forward states are not stored.
 
+        The coarse states come either from those the coarse forward stored,
+        or, when it was checkpointed, from its
+        :class:`~spyro.solvers.checkpointing.CheckpointManager`: the manager
+        then drives the reverse sweep, recomputing the coarse forward between
+        its checkpoints, and hands each step's three coarse states to a
+        :class:`~spyro.solvers.ufl_adjoint_stepper.UFLAdjointStepper` of the
+        refined wave. Both give the same indicator.
+
         Parameters
         ----------
         shot : int
             Source index.
         coarse : AcousticWave or IsotropicWave
-            Coarse wave, already solved with its states stored.
+            Coarse wave, already solved, with its states stored or
+            checkpointed.
         fine : AcousticWave or IsotropicWave
             Refined wave, not yet solved.
         mask : numpy.ndarray
@@ -947,6 +1102,10 @@ class TwoLevelPilot:
         skip_below : float, optional
             When the trace error of the shot is at most this, the reverse
             sweep is skipped. ``None`` (the default) never skips.
+        record : numpy.ndarray, optional
+            Record of the prolonged coarse trajectory at the receivers (see
+            :meth:`_prolonged_record`); required with a checkpointed coarse
+            forward, computed from the stored states otherwise.
 
         Returns
         -------
@@ -959,14 +1118,59 @@ class TwoLevelPilot:
         RuntimeError
             If the backward propagation did not visit every step once, in
             reverse order.
+        ValueError
+            If the coarse forward was checkpointed but no record is given, or
+            the record does not have a row per time step.
         """
         V_f = fine.function_space
-        states = coarse.forward_solution
-        steps = len(states)
+        manager = coarse.checkpoint_manager
         w_np1, w_n, w_nm1 = (fire.Function(V_f) for _ in range(3))
+        if manager is None:
+            states = coarse.forward_solution
+            steps = len(states)
+
+            def coarse_state(index: int) -> fire.Function:
+                """Return a stored coarse state.
+
+                Parameters
+                ----------
+                index : int
+                    Time step of the state.
+
+                Returns
+                -------
+                firedrake.Function
+                    State after forward step ``index``.
+                """
+                return states[index]
+
+        else:
+            if record is None:
+                raise ValueError("A checkpointed coarse forward needs its record.")
+            steps = manager.trajectory.nsteps
+            # The coarse states of the reverse step being processed, by step.
+            held: dict[int, State] = {}
+            restored = fire.Function(coarse.function_space)
+
+            def coarse_state(index: int) -> fire.Function:
+                """Return a coarse state of the current reverse step.
+
+                Parameters
+                ----------
+                index : int
+                    Time step of the state, one of the three of that step.
+
+                Returns
+                -------
+                firedrake.Function
+                    State after forward step ``index``, overwritten by the
+                    next call.
+                """
+                assign_state(restored, held[index])
+                return restored
 
         def prolong(index: int, target: fire.Function) -> None:
-            """Prolong a stored coarse state onto the refined space.
+            """Prolong a coarse state onto the refined space.
 
             Parameters
             ----------
@@ -984,16 +1188,21 @@ class TwoLevelPilot:
             if index < 0:
                 target.zero()
             else:
-                fire.prolong(states[index], target)
+                fire.prolong(coarse_state(index), target)
 
-        sampler = _ReceiverSampler(V_f, self.receivers, vector=self.elastic)
-        components = (fine.dimension,) if self.elastic else ()
-        record = np.zeros((steps, len(self.receivers)) + components)
-        for n in range(steps):
-            # Row n of a record samples the state at n * dt, which forward
-            # step n - 1 computes; row 0 is the zero initial condition.
-            prolong(n - 1, w_np1)
-            record[n] = sampler(w_np1)
+        if record is None:
+            sampler = _ReceiverSampler(V_f, self.receivers, vector=self.elastic)
+            components = (fine.dimension,) if self.elastic else ()
+            record = np.zeros((steps, len(self.receivers)) + components)
+            for n in range(steps):
+                # Row n of a record samples the state at n * dt, which forward
+                # step n - 1 computes; row 0 is the zero initial condition.
+                prolong(n - 1, w_np1)
+                record[n] = sampler(w_np1)
+        elif len(record) != steps:
+            raise ValueError(
+                f"The record has {len(record)} rows for {steps} time steps."
+            )
 
         fine.real_shot_record = record
         fine.misfit_window = mask.astype(float)
@@ -1088,12 +1297,49 @@ class TwoLevelPilot:
         functional = (
             0.5 * float(fine.dt) * float(np.sum(np.trapezoid(trace_misfit**2, axis=0)))
         )
-        backward_wave_propagator(
-            fine,
-            adjoint_type=AdjointType.UFL_DERIVED_ADJOINT,
-            step_callback=accumulate,
-            compute_gradient=False,
-        )
+        if fine.point_source_in_form:
+            # The residual is localized without the point source, whose term
+            # the identity adds separately. backward_wave_propagator switches
+            # it off too; a UFLAdjointStepper does not.
+            fine.sources.time_function.assign(0.0)
+        if manager is None:
+            backward_wave_propagator(
+                fine,
+                adjoint_type=AdjointType.UFL_DERIVED_ADJOINT,
+                step_callback=accumulate,
+                compute_gradient=False,
+            )
+        else:
+            stepper = UFLAdjointStepper(
+                fine, compute_gradient=False, step_callback=accumulate
+            )
+
+            def reverse(n: int, u_np1: State, u_n: State, u_nm1: State) -> None:
+                """Hold the coarse states of a step, then step the adjoint.
+
+                Parameters
+                ----------
+                n : int
+                    Reverse step.
+                u_np1 : tuple of numpy.ndarray
+                    Coarse state after forward step ``n``.
+                u_n : tuple of numpy.ndarray
+                    Coarse state after forward step ``n - 1``.
+                u_nm1 : tuple of numpy.ndarray
+                    Coarse state after forward step ``n - 2``.
+
+                Returns
+                -------
+                None
+                    ``accumulate`` prolongs the states it needs.
+                """
+                held.clear()
+                held.update({n: u_np1, n - 1: u_n, n - 2: u_nm1})
+                # Without a gradient the stepper does not read the states.
+                stepper.step(n, u_np1, u_n, u_nm1)
+
+            manager.run_reverse(reverse)
+            stepper.finish()
         if bar is not None:
             bar.finish()
         if sweep["next"] != -1:

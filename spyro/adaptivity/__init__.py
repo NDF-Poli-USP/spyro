@@ -14,14 +14,20 @@ The meshes, their size laws and their KMV counts come from the femwavemesh
 library, imported from it directly.
 """
 
-from .automatic_loop import AdaptationStrategy, AutomaticMeshAdaptation, LoopParameters
+from .automatic_loop import (
+    AdaptationStrategy,
+    AutomaticMeshAdaptation,
+    AutomaticMeshAdaptation3D,
+    LoopParameters,
+)
 from .fwi_loop import MeshAdaptiveFWI, MeshPolicy, Stage
 from .pilot import PilotResult, TwoLevelPilot
-from .size_fields import adjoint_density, gradient_density
+from .size_fields import adjoint_density, gradient_density, volume_density
 
 __all__ = [
     "AdaptationStrategy",
     "AutomaticMeshAdaptation",
+    "AutomaticMeshAdaptation3D",
     "LoopParameters",
     "MeshAdaptiveFWI",
     "MeshPolicy",
@@ -30,4 +36,5 @@ __all__ = [
     "TwoLevelPilot",
     "adjoint_density",
     "gradient_density",
+    "volume_density",
 ]

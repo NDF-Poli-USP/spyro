@@ -16,15 +16,19 @@ def damping_profile(wave) -> fire.Function:
     """Quadratic damping coefficient of the layer along the bottom and sides.
 
     The layer is the outer ``pad_length`` of the mesh on the bottom and on
-    both sides, found from the extent of the mesh; the top is not damped.
-    With :math:`d` the distance into the layer and :math:`L` its thickness,
+    the sides (two in 2D, four in 3D), found from the extent of the mesh; the
+    top is not damped. With :math:`d` the distance into the layer and
+    :math:`L` its thickness,
 
     .. math::
 
         \\gamma = \\gamma_{\\max} \\left(\\frac{d}{L}\\right)^2, \\qquad
         \\gamma_{\\max} = \\frac{3 v_{\\max} \\ln(1/R)}{2L},
 
-    with :math:`R` the theoretical reflection of the layer and
+    where :math:`d = \\max(d_x, d_z)` in 2D and :math:`d = \\max(d_x, d_y,
+    d_z)` in 3D, the distances into the layer along each axis (spyro's
+    ``(z, x)`` and ``(z, x, y)``). :math:`R` is the theoretical reflection of
+    the layer and
     :math:`v_{\\max}` the ``reference_velocity`` of the layer, or, without
     one, the largest velocity of the model. A reference keeps the layer the
     same for every model, so that an inversion, which differentiates the
@@ -64,7 +68,14 @@ def damping_profile(wave) -> fire.Function:
     z, x = fire.SpatialCoordinate(mesh)[0], fire.SpatialCoordinate(mesh)[1]
     d_x = fire.max_value(fire.max_value(x_min + pad - x, x - (x_max - pad)), 0.0)
     d_z = fire.max_value(z_min + pad - z, 0.0)
-    d = fire.max_value(d_x, d_z) / pad
+    d = fire.max_value(d_x, d_z)
+    if wave.dimension == 3:
+        y = fire.SpatialCoordinate(mesh)[2]
+        y_min = comm.allreduce(float(coordinates[:, 2].min()), op=_min_op())
+        y_max = comm.allreduce(float(coordinates[:, 2].max()), op=_max_op())
+        d_y = fire.max_value(fire.max_value(y_min + pad - y, y - (y_max - pad)), 0.0)
+        d = fire.max_value(d, d_y)
+    d = d / pad
     return fire.Function(V, name="damping").interpolate(gamma_max * d * d)
 
 

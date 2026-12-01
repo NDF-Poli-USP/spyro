@@ -78,6 +78,33 @@ mpiexec -n 4 python validate_against_reference.py --wave elastic \
     --report results/validation_elastic.json
 ```
 
+### 3D: the SEG/EAGE Salt window
+
+`salt3d_automatic_loop.py` runs the 3D acoustic cases of the article's matrix
+in spyro: KMV3 tetrahedra (with the permutation-invariant basis of
+`spyro.utils.kmv3_tetrahedron`), the two-level pilot and the loop of
+`AutomaticMeshAdaptation3D` with the rules of the v4 loop in `d = 3`. The
+meshes come from femwavemesh in `(x, y, z)` and are read in spyro's
+`(z, x, y)` (`spyro.adaptivity.axes`). The two Salt models
+(`salt_s250_x6p9_y4p4_d2p4.npz` and `salt_true_x6p6_y4p1_d2p7.npz`) are read
+from `--model-dir`; they are not part of spyro. Nine sources on a 3 x 3 grid,
+225 receivers, whole traces of the receivers 250 m or more from the source:
+
+```bash
+mpiexec -n 36 python salt3d_automatic_loop.py --model-dir data \
+    --case suavizado --frequency 5 --final-time 2.5 --strategy adjoint \
+    --tol 0.05 --spatial 12 --checkpoint-snapshots 300 \
+    --output results/s250_5hz_adjoint
+```
+
+`--checkpoint-snapshots` checkpoints each coarse forward (a mixed schedule
+of `checkpoint_schedules`) instead of keeping all its states, which at about
+640 000 DOFs and 15 000 steps would take some 75 GB per shot.
+`--article-v4` repeats the decisions of the article's phase 5 (nodal
+velocity, no choice of `q`, no correction refinement). The script keeps the
+TSFC kernels in a cache of its own (`--kernel-cache`): a KMV3 tetrahedral
+kernel compiled without the corrected basis would otherwise be reused.
+
 ## Notes
 
 - Positions are local: `x` starts at the left end of the absorbing pad,
@@ -95,8 +122,9 @@ mpiexec -n 4 python validate_against_reference.py --wave elastic \
   backwards with the misfit injected at the receivers, without a gradient.
   The indicator is accumulated as it runs, so no adjoint trajectory and no
   refined forward state are kept; the coarse states, which the indicator needs
-  at every step, are all kept in memory. `--no-progress-bar` hides its
-  progress bar.
+  at every step, are all kept in memory, unless the pilot checkpoints them
+  (`checkpoint_snapshots` of `TwoLevelPilot`; the 3D demo's
+  `--checkpoint-snapshots`). `--no-progress-bar` hides its progress bar.
 - `--accumulate-every k` accumulates the indicator every `k` steps (cheaper,
   approximate); the default `1` is exact.
 
