@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import spyro
@@ -132,6 +134,63 @@ def test_analytical_explosive_source_direction():
 
     np.testing.assert_allclose(uy, 0.0)
     np.testing.assert_allclose(uz, 0.0)
+
+
+@pytest.mark.parametrize(
+    "delay, delay_type, expected",
+    [
+        (1.5, "multiples_of_minimum", 1.5 * np.sqrt(6.0) / (np.pi * 5.0)),
+        (0.3, "time", 0.3),
+    ],
+)
+def test_ricker_time_delay(delay: float, delay_type: str, expected: float) -> None:
+    """A delay in multiples of the minima distance is converted to seconds.
+
+    Parameters
+    ----------
+    delay : float
+        Delay in the units of `delay_type`.
+    delay_type : str
+        Unit of `delay`.
+    expected : float
+        Delay in seconds.
+    """
+    assert np.isclose(spyro.sources.ricker_time_delay(delay, 5.0, delay_type), expected)
+
+
+def test_ricker_time_delay_rejects_unknown_type() -> None:
+    """An unknown delay type is rejected instead of left undefined."""
+    with pytest.raises(ValueError, match="delay_type"):
+        spyro.sources.ricker_time_delay(1.5, 5.0, "cycles")
+
+
+def test_nodal_analytical_same_for_any_delay_type() -> None:
+    """Both delay types give the same wavelet delay.
+
+    The same delay, in multiples of the minima distance or in seconds, gives
+    the same receiver data.
+    """
+    frequency = 5.0
+    multiples = 1.5
+    common = {"dt": 1e-3, "final_time": 1.0, "frequency": frequency}
+    wave_multiples = SimpleNamespace(
+        delay=multiples, delay_type="multiples_of_minimum", **common
+    )
+    wave_time = SimpleNamespace(
+        delay=multiples * np.sqrt(6.0) / (np.pi * frequency),
+        delay_type="time",
+        **common,
+    )
+
+    from_multiples = spyro.utils.nodal_homogeneous_analytical(
+        wave_multiples, 0.5, 1.5, n_extra=20
+    )
+    from_time = spyro.utils.nodal_homogeneous_analytical(
+        wave_time, 0.5, 1.5, n_extra=20
+    )
+
+    assert np.any(np.abs(from_time) > 1e-3)
+    np.testing.assert_allclose(from_multiples, from_time, rtol=0.0, atol=1e-12)
 
 
 if __name__ == "__main__":

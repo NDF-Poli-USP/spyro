@@ -117,94 +117,66 @@ class Read_time_axis:
 
 
 def interpolate_time_series(
-    values: npt.ArrayLike,
-    target_dt: float,
-    initial_time: float | None = None,
-    final_time: float | None = None,
-    time_shift: float = 0.0,
-    source_times: npt.ArrayLike | None = None,
+    original_values: npt.ArrayLike,
+    original_time_vector: npt.ArrayLike,
+    desired_time_vector: npt.ArrayLike,
 ) -> np.ndarray:
-    """Resample receiver data from one time grid onto another.
+    """Linearly interpolate time series data onto other sample times.
 
     Parameters
     ----------
-    values : array_like
+    original_values : array_like
         Time series data with time on the first axis, e.g. `(time,)`,
         `(time, receiver)` or `(time, receiver, direction)`.
-    target_dt : float
-        Desired timestep.
-    initial_time : float, optional
-        Starting time of the simulation. Default is 0.0.
-    final_time : float
-        Final time of the simulation.
-    time_shift : float, optional
-        Target sample `i` is taken at `initial_time + time_shift +
-        i * target_dt`. Default is 0.0. Samples past either end of the
-        data take its first or last value.
-    source_times : array_like, optional
-        Times of the samples in `values`, such as the `time_vector` of the
-        wave object that computed them. Default is `None`, which assumes the
-        samples are evenly spaced from `initial_time` to `final_time`.
+    original_time_vector : array_like
+        Increasing times of the samples in `original_values`, such as the
+        `time_vector` of the wave object that computed them.
+    desired_time_vector : array_like
+        Times to interpolate the data at. Times before the first or after
+        the last original time take the first or last original value.
 
     Returns
     -------
     numpy.ndarray
-        Data interpolated onto the target time grid, with the same trailing
-        shape as `values`.
+        Data at `desired_time_vector`, shaped
+        `(len(desired_time_vector), *original_values.shape[1:])`.
 
     Raises
     ------
     ValueError
-        If `target_dt` is not positive, `final_time` is missing or lower than
-        `initial_time`, `values` has fewer than two samples, the target grid
-        has fewer than two samples, or `source_times` is not a 1D array with
-        one entry per sample of `values`.
+        If `original_values` is 0D or has fewer than two samples,
+        `original_time_vector` is not 1D with one increasing entry per
+        sample of `original_values`, or `desired_time_vector` is not 1D.
     """
-    if target_dt <= 0.0:
-        raise ValueError("target_dt must be positive.")
-
-    if initial_time is None:
-        initial_time = 0.0
-    if final_time is None:
-        raise ValueError("final_time must be provided.")
-    if final_time < initial_time:
-        raise ValueError("final_time must be greater than or equal to initial_time.")
-
-    array = np.asarray(values, dtype=float)
+    array = np.asarray(original_values, dtype=float)
     if array.ndim == 0:
         raise ValueError("Time series interpolation expects at least a 1D array.")
     trailing_shape = array.shape[1:]
     array = array.reshape(array.shape[0], -1)
 
-    num_source_steps = array.shape[0]
-    if num_source_steps <= 1:
-        raise ValueError("values must contain at least two time samples.")
+    num_original_steps = array.shape[0]
+    if num_original_steps <= 1:
+        raise ValueError("original_values must contain at least two time samples.")
 
-    if source_times is None:
-        source_dt = (final_time - initial_time) / (num_source_steps - 1)
-        source_times = initial_time + np.arange(num_source_steps) * source_dt
-    else:
-        source_times = np.asarray(source_times, dtype=float)
-        if source_times.shape != (num_source_steps,):
-            raise ValueError(
-                f"source_times has shape {source_times.shape}, expected "
-                f"({num_source_steps},) to match the samples of values."
-            )
+    original_times = np.asarray(original_time_vector, dtype=float)
+    if original_times.shape != (num_original_steps,):
+        raise ValueError(
+            f"original_time_vector has shape {original_times.shape}, expected "
+            f"({num_original_steps},) to match the samples of original_values."
+        )
+    if np.any(np.diff(original_times) <= 0.0):
+        raise ValueError("original_time_vector must be strictly increasing.")
 
-    target_num_steps = int(np.round((final_time - initial_time) / target_dt)) + 1
-    if target_num_steps <= 1:
-        raise ValueError("target_dt and time interval produce too few target samples.")
-
-    target_times = initial_time + time_shift + np.arange(target_num_steps) * target_dt
-
-    interpolated = np.empty((target_num_steps, array.shape[1]), dtype=float)
-    for receiver_id in range(array.shape[1]):
-        interpolated[:, receiver_id] = np.interp(
-            target_times,
-            source_times,
-            array[:, receiver_id],
-            left=array[0, receiver_id],
-            right=array[-1, receiver_id],
+    desired_times = np.asarray(desired_time_vector, dtype=float)
+    if desired_times.ndim != 1:
+        raise ValueError(
+            f"desired_time_vector must be 1D, got shape {desired_times.shape}."
         )
 
-    return interpolated.reshape((target_num_steps, *trailing_shape))
+    interpolated = np.empty((len(desired_times), array.shape[1]), dtype=float)
+    for receiver_id in range(array.shape[1]):
+        interpolated[:, receiver_id] = np.interp(
+            desired_times, original_times, array[:, receiver_id]
+        )
+
+    return interpolated.reshape((len(desired_times), *trailing_shape))
