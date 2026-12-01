@@ -199,3 +199,6 @@ PacMeshIgnore/
 # Outputs and generated data of the demos
 demos/*/results/
 demos/automatic_mesh_adaptation/references/
+
+# Temporary AI-assisted PR description (AGENTS.md), never committed.
+AI_PR_DESCRIPTION.md
