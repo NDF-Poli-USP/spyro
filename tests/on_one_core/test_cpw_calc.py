@@ -44,7 +44,7 @@ def make_parameters(method: str, degree: int) -> dict:
         "C_initial": 0.9,
         "C_max": 2.5,
         "accepted_error_threshold": 0.01,
-        "C_accuracy": 0.1,
+        "C_resolution": 0.1,
         "search_direction": "forward",
     }
 

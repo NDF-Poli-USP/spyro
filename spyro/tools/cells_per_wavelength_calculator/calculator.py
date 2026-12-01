@@ -76,8 +76,11 @@ class MeshingParameterCalculator:
         Model dictionary of the discretization under evaluation.
     initial_wave : Wave
         Wave object built from ``initial_dictionary``.
+    reference_time_vector : np.ndarray
+        Times of the samples of `reference_solution`, the `time_vector` of
+        `initial_wave`.
     reference_solution : np.ndarray
-        Receiver data of the reference, sampled at the initial wave's dt.
+        Receiver data of the reference, sampled at `reference_time_vector`.
     """
 
     def __init__(self, parameters: CpwParameters | dict) -> None:
@@ -126,6 +129,7 @@ class MeshingParameterCalculator:
         self.initial_wave = self.problem.physics.wave_class(
             copy.deepcopy(self.initial_dictionary)
         )
+        self.reference_time_vector = self.initial_wave.time_vector
         self.reference_solution = self.get_reference_solution()
         if parameters.threshold_discretization is not None:
             self.accepted_error_threshold = self._calculate_threshold()
@@ -202,10 +206,7 @@ class MeshingParameterCalculator:
             reference = stored[REFERENCE_DATA_KEY]
 
         wave = self.initial_wave
-        expected_shape = (
-            round(wave.final_time / wave.dt) + 1,
-            wave.number_of_receivers,
-        )
+        expected_shape = (wave.number_of_timesteps, wave.number_of_receivers)
         if reference.shape[:2] != expected_shape:
             raise ValueError(
                 f"Reference data in {file!r} has shape {reference.shape}, "
@@ -297,7 +298,8 @@ class MeshingParameterCalculator:
         """Run a forward solve and measure its error against the reference.
 
         The time step is set per ``parameters.timestep_calculation`` and the
-        reference is interpolated onto it.
+        reference is interpolated from `reference_time_vector` onto the time
+        levels of `wave`.
 
         Parameters
         ----------
@@ -320,11 +322,7 @@ class MeshingParameterCalculator:
         runtime = time.perf_counter() - start
 
         reference = interpolate_time_series(
-            self.reference_solution,
-            wave.dt,
-            initial_time=wave.initial_time,
-            final_time=wave.final_time,
-            time_shift=self.problem.reference_time_shift(wave),
+            self.reference_solution, self.reference_time_vector, wave.time_vector
         )
         error = MeasureError.calculate_receiver_error(
             wave.forward_solution_receivers,
@@ -357,7 +355,7 @@ class MeshingParameterCalculator:
         self,
         starting_cpw: float | None = None,
         tol: float | None = None,
-        accuracy: float | None = None,
+        resolution: float | None = None,
         savetxt: bool = False,
         search_direction: CpwSearchDirection | str | None = None,
         max_cpw: float | None = None,
@@ -377,8 +375,8 @@ class MeshingParameterCalculator:
         tol : float, optional
             Largest accepted receiver error. Default is
             `accepted_error_threshold`.
-        accuracy : float, optional
-            Resolution of the result. Default is `parameters.cpw_accuracy`.
+        resolution : float, optional
+            Resolution of the result. Default is `parameters.cpw_resolution`.
         savetxt : bool, optional
             Save the search history to :meth:`results_file`. Default is
             False.
@@ -398,8 +396,8 @@ class MeshingParameterCalculator:
             starting_cpw = self.parameters.cpw_initial
         if tol is None:
             tol = self.accepted_error_threshold
-        if accuracy is None:
-            accuracy = self.parameters.cpw_accuracy
+        if resolution is None:
+            resolution = self.parameters.cpw_resolution
         if search_direction is None:
             search_direction = self.parameters.search_direction
         search_direction = validate_enum(
@@ -412,7 +410,7 @@ class MeshingParameterCalculator:
         SpyroEnsemble.print(f"Starting {search_direction} line search")
         self.search_history = []
         cpw = line_search(
-            self.calculate_error, starting_cpw, tol, accuracy, max_cpw=max_cpw
+            self.calculate_error, starting_cpw, tol, resolution, max_cpw=max_cpw
         )
 
         if savetxt:

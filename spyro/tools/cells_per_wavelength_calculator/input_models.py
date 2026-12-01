@@ -70,8 +70,7 @@ def _round_up_to_time_step(time: float, dt: float) -> float:
     """Round a time up to a whole number of time steps.
 
     A time series of ``round(time / dt) + 1`` samples then ends exactly at
-    the returned time, which :func:`~spyro.io.time_io.interpolate_time_series`
-    assumes when it resamples the reference.
+    the returned time.
 
     Parameters
     ----------
