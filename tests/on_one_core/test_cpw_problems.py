@@ -9,7 +9,6 @@ from pydantic import ValidationError
 
 import spyro
 from spyro.io.time_io import interpolate_time_series
-from spyro.receivers.Receivers import RECEIVER_STEP_OFFSET
 from spyro.tools.cells_per_wavelength_calculator import (
     ACOUSTIC,
     CPW_PROBLEMS,
@@ -229,37 +228,6 @@ def test_mesh_frequency_factor_scales_mesh_size(
     assert np.isclose(requested["edge_length"], velocity / (factor * frequency * cpw))
 
 
-def test_interpolate_time_series_applies_time_shift() -> None:
-    """Target sample i is taken at initial_time + time_shift + i * dt."""
-    final_time = 1.0
-    source_time = np.linspace(0.0, final_time, 101)
-
-    interpolated = interpolate_time_series(
-        3.0 * source_time, 0.1, final_time=final_time, time_shift=0.05
-    )
-
-    expected = 3.0 * np.minimum(0.05 + 0.1 * np.arange(11), final_time)
-    assert np.allclose(interpolated, expected)
-
-
-@pytest.mark.parametrize(
-    "problem_class, expected_steps",
-    [
-        (AcousticHomogeneousProblem, RECEIVER_STEP_OFFSET),
-    ],
-)
-def test_reference_time_shift(
-    problem_class: type[CpwProblem],
-    expected_steps: float,
-) -> None:
-    """Analytical references are resampled with the receiver offset."""
-    wave = SimpleNamespace(dt=2e-3)
-
-    shift = make_problem(problem_class).reference_time_shift(wave)
-
-    assert np.isclose(shift, expected_steps * wave.dt)
-
-
 @pytest.mark.parametrize(
     "problem_class, expected",
     [
@@ -294,50 +262,112 @@ def test_homogeneous_reference_is_analytical(monkeypatch) -> None:
     assert problem.reference_solution(initial_wave, "mass_lumped_triangle") is reference
 
 
-def test_acoustic_analytical_reference_has_no_receiver_offset(monkeypatch) -> None:
-    """The stored reference is the field at its time labels, for any solver dt.
+def test_acoustic_analytical_solution_uses_wave_time_axis(monkeypatch) -> None:
+    """The analytical data has one row per entry of the wave `time_vector`.
 
     Parameters
     ----------
     monkeypatch : pytest.MonkeyPatch
-        Records the calls to the analytical solution.
+        Replaces the nodal analytical solution.
     """
-    time_shifts = []
+    offsets = []
 
-    def record_time_shift(wave, offset, velocity, **kwargs) -> np.ndarray:
-        """Record the requested time shift and return zero data.
+    def record_offset(wave, offset: float, velocity: float) -> np.ndarray:
+        """Record the source-receiver offset and return constant data.
 
         Parameters
         ----------
         wave : SimpleNamespace
             Stand-in wave holding the time axis.
         offset : float
-            Source-receiver distance, unused.
+            Source-receiver distance.
         velocity : float
             Medium velocity, unused.
-        **kwargs
-            Keyword arguments, holding `time_shift`.
 
         Returns
         -------
         np.ndarray
-            Zeros, one per time sample.
+            The offset, once per time level of `wave`.
         """
-        time_shifts.append(kwargs.get("time_shift"))
-        return np.zeros(round(wave.final_time / wave.dt) + 1)
+        offsets.append(offset)
+        return np.full(wave.number_of_timesteps, offset)
 
-    monkeypatch.setattr(spyro.utils, "nodal_homogeneous_analytical", record_time_shift)
+    monkeypatch.setattr(spyro.utils, "nodal_homogeneous_analytical", record_offset)
     wave = SimpleNamespace(
-        dt=0.1,
-        final_time=1.0,
+        number_of_timesteps=7,
         number_of_receivers=2,
         source_locations=[(0.0, 0.0)],
         receiver_locations=[(-1.0, 0.0), (-1.0, 1.0)],
     )
 
-    make_problem(AcousticHomogeneousProblem).analytical_solution(wave)
+    analytical = make_problem(AcousticHomogeneousProblem).analytical_solution(wave)
 
-    assert time_shifts == [0.0, 0.0]
+    assert np.allclose(offsets, [1.0, np.sqrt(2.0)])
+    assert analytical.shape == (7, 2)
+    assert np.allclose(analytical, np.array(offsets)[None, :])
+
+
+def test_solve_and_measure_resamples_reference_at_its_times(monkeypatch) -> None:
+    """Resample a reference with another time step at its true sample times.
+
+    The receivers are sampled every 0.01 up to 1.0, the reference every 0.004
+    up to 1.004. The resampled reference must match a linear signal exactly
+    at the receiver times, instead of being stretched over their time span.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Records the reference passed to the error measure.
+    """
+    receiver_times = np.linspace(0.0, 1.0, 101)
+    reference_times = np.linspace(0.0, 1.004, 252)
+    calculator = SimpleNamespace(
+        reference_solution=np.column_stack(
+            [2.0 * reference_times + 1.0, -reference_times + 3.0]
+        ),
+        reference_time_vector=reference_times,
+        _set_time_step=lambda wave: None,
+    )
+    wave = SimpleNamespace(
+        dt=0.01,
+        initial_time=0.0,
+        final_time=1.0,
+        initialize_physical_parameters=lambda: None,
+        forward_solve=lambda: None,
+        forward_solution_receivers=np.column_stack([receiver_times, -receiver_times]),
+    )
+    measured = {}
+
+    def record_reference(receivers, reference, dt) -> float:
+        """Record the resampled reference and return a zero error.
+
+        Parameters
+        ----------
+        receivers : np.ndarray
+            Receiver data of the forward solve, unused.
+        reference : np.ndarray
+            Reference resampled onto the receiver times.
+        dt : float
+            Time step of the forward solve, unused.
+
+        Returns
+        -------
+        float
+            Zero.
+        """
+        measured["reference"] = reference
+        return 0.0
+
+    monkeypatch.setattr(
+        calculator_module.MeasureError, "calculate_receiver_error", record_reference
+    )
+
+    calculator_module.MeshingParameterCalculator._solve_and_measure(
+        calculator, wave, 2.0
+    )
+
+    expected = np.column_stack([2.0 * receiver_times + 1.0, -receiver_times + 3.0])
+    assert np.allclose(measured["reference"], expected, rtol=0.0, atol=1e-12)
 
 
 def fake_analytical_solution(problem: CpwProblem, wave) -> np.ndarray:
@@ -353,9 +383,9 @@ def fake_analytical_solution(problem: CpwProblem, wave) -> np.ndarray:
     Returns
     -------
     np.ndarray
-        Data shaped `(round(final_time / dt) + 1, number_of_receivers)`.
+        Data shaped `(number_of_timesteps, number_of_receivers)`.
     """
-    num_t = round(wave.final_time / wave.dt) + 1
+    num_t = wave.number_of_timesteps
     return np.arange(num_t * wave.number_of_receivers, dtype=float).reshape(
         num_t, wave.number_of_receivers
     )
@@ -581,7 +611,7 @@ def test_parameters_from_dict_maps_legacy_keys() -> None:
     assert parameters.fem_method == "mass_lumped_triangle"
     assert parameters.minimum_velocity == 1.5
     assert parameters.cpw_initial == 3.0
-    assert parameters.cpw_accuracy == 0.1
+    assert parameters.cpw_resolution == 0.1
     assert parameters.cpw_max == 4.0
     assert parameters.wave_type is WaveType.ISOTROPIC_ACOUSTIC
     assert parameters.velocity_profile_type is VelocityProfileType.HOMOGENEOUS
