@@ -48,6 +48,8 @@ class MeasureError:
         Compute the error measures at the receivers for comparison between models.
     get_reference_signal()
         Acquire the reference signal for comparison between models.
+    initialize_paths_for_error()
+        Initialize the paths for saving data and reference signals.
     integral_error()
         Compute the integral error between the model and reference signals.
     normalized_root_mean_square_error()
@@ -63,13 +65,23 @@ class MeasureError:
     get_xCR_optimal()
         Get the optimal heuristic factor for the quadratic damping
     """
+    def __init__(self):
+        """Initialize the MeasureError class.
 
-    def __init__(
+        Parameters
+        ----------
+
+        Returns
+        -------
+        None
+        """
+
+    def initialize_paths_for_error(
         self,
         output_folder: Path | str | None = None,
         output_case: Path | str | None = None,
     ):
-        """Initialize the MeasureError class.
+        """Initialize the paths for saving data and reference signals.
 
         Parameters
         ----------
@@ -164,21 +176,33 @@ class MeasureError:
         output_file_prefix = self.path_reference / f"{output_file_prefix}_"
         self.output_file_prefix = output_file_prefix
 
-        np.save(
-            str(output_file_prefix) + "time.npy",
-            forward_solution_receivers,
-        )
-
-        # Computing and saving FFT of the reference signal at receivers
+        # Computing FFT of the reference signal at receivers
         receivers_ref_fft = []
         for rec in range(number_of_receivers):
             signal = forward_solution_receivers[:, rec]
             yf = freq_response(signal, nyquist_frequency)
             receivers_ref_fft.append(yf)
-        np.save(
-            str(output_file_prefix) + "fft.npy",
-            receivers_ref_fft,
-        )
+
+        # Every rank holds the same signals, so one rank writes them and the
+        # others wait for the files before reading them (get_reference_signal)
+        @SpyroEnsemble.run_in_one_core_and_broadcast
+        def save_signals() -> None:
+            """Save the reference signal and its FFT.
+
+            Returns
+            -------
+            None
+            """
+            np.save(
+                str(output_file_prefix) + "time.npy",
+                forward_solution_receivers,
+            )
+            np.save(
+                str(output_file_prefix) + "fft.npy",
+                receivers_ref_fft,
+            )
+
+        save_signals()
 
     def get_reference_signal(self, input_file=None):
         """Acquire the reference signal for comparison between models.
@@ -422,17 +446,28 @@ class MeasureError:
             output_directory.mkdir(parents=True, exist_ok=True)
             error_file = output_directory / "measure_errs.txt"
 
-            np.savetxt(
-                error_file,
-                error_measures[:3],
-                delimiter="\t",
-            )
-            with error_file.open("a") as file_handle:
+            # Every rank holds the same measures, so one rank writes them
+            @SpyroEnsemble.run_in_one_core_and_broadcast
+            def save_measures() -> None:
+                """Save the error measures.
+
+                Returns
+                -------
+                None
+                """
                 np.savetxt(
-                    file_handle,
-                    scalar_values,
+                    error_file,
+                    error_measures[:3],
                     delimiter="\t",
                 )
+                with error_file.open("a") as file_handle:
+                    np.savetxt(
+                        file_handle,
+                        scalar_values,
+                        delimiter="\t",
+                    )
+
+            save_measures()
 
         return error_measures
 
@@ -856,7 +891,7 @@ class MeasureError:
 #         xCR_cand = list(np.linspace(xCR_inf, xCR_sup, n_pts-1))
 
 #     format_xCR = ', '.join(['{:.3f}'.format(x) for x in xCR_cand])
-#     pprint(f"Candidates for Heuristic Factor xCR: [{format_xCR}]", comm=self.comm)
+#     SpyroEnsemble.print(f"Candidates for Heuristic Factor xCR: [{format_xCR}]")
 
 #     return xCR_cand
 
@@ -926,6 +961,6 @@ class MeasureError:
 #         vtx = - eq_xCR[1] / (2 * eq_xCR[0])
 #         xCR_opt = np.clip(vtx, xCR_inf, xCR_sup)
 
-#     pprint(f"Optimal Heuristic Factor xCR: {xCR_opt:.3f}", comm=self.comm)
+#     SpyroEnsemble.print(f"Optimal Heuristic Factor xCR: {xCR_opt:.3f}")
 
 #     return xCR_opt

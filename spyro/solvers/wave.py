@@ -483,6 +483,8 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         estimate_max_eigenvalue : bool, optional
             Whether to estimate the maximum eigenvalue from the matrix
             diagonals instead of computing it. Same as `method="ANALYTICAL"`.
+            The estimate never exceeds the maximum eigenvalue, so the time
+            step is overestimated (see `Modal_Solver.estimate_timestep`).
             Default is `False`.
         method : str, optional
             Method of `Modal_Solver` used for the largest eigenvalue, e.g.
@@ -880,7 +882,7 @@ class Wave(Model_parameters, metaclass=ABCMeta):
                                       quadrilateral=self.mesh_parameters.quadrilateral,
                                       func_space_type=self.mesh_ops.func_space_type,
                                       abc_reference_freq=self.abc_reference_freq,
-                                      output_folder=self.output_folder, comm=self.comm)
+                                      output_folder=self.output_folder)
 
         if self.abc_type == AbsorbingBCsType.HYBRID:  # HABC
             from ..habc.habc import HABCLayer
@@ -892,13 +894,13 @@ class Wave(Model_parameters, metaclass=ABCMeta):
                                        abc_reference_freq=self.abc_reference_freq,
                                        abc_degree_type=self.abc_degree_type,
                                        abc_deg_layer=self.abc_deg_layer,
-                                       output_folder=self.output_folder, comm=self.comm)
+                                       output_folder=self.output_folder)
 
         # Identifier for the current case study
         if self.abc_type in [AbsorbingBCsType.PML, AbsorbingBCsType.HYBRID]:
-            self.case_abc = self.layer_ops.case_abc
+            self.case_abc = self.layer_ops.case_absl
             self.path_save = self.layer_ops.path_save
-            self.path_case_abc = self.layer_ops.path_case_abc
+            self.path_case_abc = self.layer_ops.path_case_absl
 
     @abstractmethod
     def gradient_solve(self, guess=None, misfit=None, forward_solution=None):

@@ -6,6 +6,7 @@ that error calculations and file operations work as expected.
 
 import numpy as np
 import pytest
+from pathlib import Path
 from unittest.mock import patch
 from spyro.sources import full_ricker_wavelet
 from spyro.tools.error_measure import MeasureError
@@ -19,7 +20,11 @@ class TestMeasureError:
         """Create a MeasureError instance for testing."""
         output_folder = "/output/test_output"
         output_case = "test_case"
-        return MeasureError(output_folder=output_folder, output_case=output_case)
+        measure_error = MeasureError()
+        measure_error.initialize_paths_for_error(
+            output_folder=output_folder, output_case=output_case
+        )
+        return measure_error
 
     @pytest.fixture
     def sample_signals(self):
@@ -37,7 +42,11 @@ class TestMeasureError:
         """Create synthetic acoustic seismic receiver data."""
         dt = 0.001
         ricker = full_ricker_wavelet(
-            dt, final_time=20.0, frequency=10.0, delay=2.0, delay_type="time",
+            dt,
+            final_time=20.0,
+            frequency=10.0,
+            delay=2.0,
+            delay_type="time",
         )
         receiver_amplitudes = np.linspace(1.0, 0.7, 40)
 
@@ -65,6 +74,7 @@ class TestMeasureError:
     def test_initialization_default(self):
         """Test default initialization."""
         error = MeasureError()
+        error.initialize_paths_for_error()
         assert error.path_save_error.name == "output"
         assert error.path_save_err_case.name == "output"
         assert error.path_reference.name == "preamble"
@@ -73,10 +83,14 @@ class TestMeasureError:
     def test_initialization_custom_paths(self):
         """Test initialization with custom paths."""
         output_folder = "/custom/path"
-        output_case = "case123"
-        error = MeasureError(output_folder=output_folder, output_case=output_case)
-        assert str(error.path_save_error) == "/custom/path"
-        assert str(error.path_save_err_case) == "case123"
+        output_case = "/custom/path/case123/"
+        error = MeasureError()
+        error.initialize_paths_for_error(
+            output_folder=output_folder, output_case=output_case
+        )
+        assert error.path_save_error == Path("/custom/path")
+        assert error.path_save_err_case == Path("/custom/path/case123")
+        assert error.path_reference == Path("/custom/path/preamble")
 
     def test_pad_signal_lengths_equal(self):
         """Test when signals have equal lengths."""
@@ -244,9 +258,7 @@ class TestMeasureError:
     def test_integral_error_multidimensional_sums_traces(self, elastic_receiver_data):
         """Test that multidimensional integral error sums over all traces."""
         numerical, reference, dt = elastic_receiver_data
-        integral_error = MeasureError.calculate_integral_error(
-            numerical, reference, dt
-        )
+        integral_error = MeasureError.calculate_integral_error(numerical, reference, dt)
 
         numerator = sum(
             np.trapezoid((numerical[:, r, d] - reference[:, r, d]) ** 2, dx=dt)
@@ -293,7 +305,6 @@ class TestMeasureError:
 
     def test_save_reference_signal(
         self,
-        measure_error,
         acoustic_receiver_data,
         tmp_path,
     ):
@@ -301,23 +312,19 @@ class TestMeasureError:
         numerical, _, _ = acoustic_receiver_data
         n_receivers = numerical.shape[1]
 
-        receiver_locations = [
-            (i, i + 1)
-            for i in range(n_receivers)
-        ]
+        receiver_locations = [(i, i + 1) for i in range(n_receivers)]
 
-        with patch(
-            "spyro.tools.error_measure.getcwd",
-            return_value=str(tmp_path),
-        ):
-            with patch("numpy.save") as mock_save:
-                measure_error.save_reference_signal(
-                    receiver_locations=receiver_locations,
-                    forward_solution_receivers=numerical,
-                    number_of_receivers=n_receivers,
-                    nyquist_frequency=50.0,
-                    output_file_prefix="test_ref",
-                )
+        # The reference folder is created, so it must be a writable one
+        measure_error = MeasureError()
+        measure_error.initialize_paths_for_error(output_folder=str(tmp_path / "output"))
+        with patch("numpy.save") as mock_save:
+            measure_error.save_reference_signal(
+                receiver_locations=receiver_locations,
+                forward_solution_receivers=numerical,
+                number_of_receivers=n_receivers,
+                nyquist_frequency=50.0,
+                output_file_prefix="test_ref",
+            )
 
         # One file for the time-domain signal and one for its FFT.
         assert mock_save.call_count == 2
@@ -385,6 +392,8 @@ class TestMeasureError:
     def test_error_measures_save_file(self, measure_error, tmp_path):
         """Test saving error measures to file."""
         with patch("spyro.tools.error_measure.getcwd", return_value=str(tmp_path)):
+            measure_error = MeasureError()
+            measure_error.initialize_paths_for_error()
             n_time = 100
             n_rec = 1
             dt = 0.01
@@ -393,8 +402,11 @@ class TestMeasureError:
             model = np.sin(2 * np.pi * 5 * t + 0.1)[:, np.newaxis]
 
             # Mock savetxt to avoid actual file writing
-            with patch("numpy.savetxt") as mock_savetxt, patch("pathlib.Path.mkdir"), \
-                    patch("pathlib.Path.open"):  # Avoid creating real directories
+            with patch("numpy.savetxt") as mock_savetxt, patch(
+                "pathlib.Path.mkdir"
+            ), patch(
+                "pathlib.Path.open"
+            ):  # Avoid creating real directories
                 measure_error.calculate_error_measures(
                     forward_solution_receivers=model,
                     receivers_reference=ref,
@@ -416,7 +428,6 @@ class TestMeasureError:
         """Test error measures with invalid dt values."""
         numerical, reference, _ = acoustic_receiver_data
         n_receivers = numerical.shape[1]
-
         expected_exception = TypeError if isinstance(invalid_value, str) else ValueError
 
         with pytest.raises(expected_exception):
@@ -443,7 +454,8 @@ class TestMeasureError:
             patch("numpy.save"),
             patch("spyro.utils.error_management.path.exists", return_value=True),
         ):
-            measure_error = MeasureError(
+            measure_error = MeasureError()
+            measure_error.initialize_paths_for_error(
                 output_folder="test_output",
                 output_case="preamble",
             )

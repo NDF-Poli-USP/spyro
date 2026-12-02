@@ -50,9 +50,7 @@ def run_forward():
         "source_locations": [(-0.1, 0.5)],
         "frequency": 5.0,
         "delay": 0.3,
-        "receiver_locations": spyro.create_transect(
-            (-0.15, 0.1), (-0.15, 0.9), 50
-        ),
+        "receiver_locations": spyro.create_transect((-0.15, 0.1), (-0.15, 0.9), 50),
         "delay_type": "time",
     }
 
@@ -88,9 +86,7 @@ def run_forward():
     wave.set_mesh(input_mesh_parameters={"edge_length": 0.02})
 
     z = wave.mesh_z
-    cond = conditional(
-        z > -0.333, 1.5, conditional(z > -0.667, 3.0, 4.5)
-    )
+    cond = conditional(z > -0.333, 1.5, conditional(z > -0.667, 3.0, 4.5))
     wave.set_initial_velocity_model(conditional=cond)
     wave.forward_solve()
 
@@ -99,7 +95,7 @@ def run_forward():
 
     p_r = wave.forward_solution_receivers
 
-    return p_r, wave.dt, wave.comm
+    return p_r, wave.dt
 
 
 @pytest.mark.slow
@@ -108,7 +104,7 @@ def test_pml():
     """Test that the second order time convergence
     of the central difference method is achieved"""
 
-    p_r, dt, comm = run_forward()
+    p_r, dt = run_forward()
     with open("tests/inputfiles/extended_pml_receveirs.pck", "rb") as f:
         array = asarray(load(f), dtype=float)
         extended_p_r = array
@@ -123,7 +119,9 @@ def test_pml():
     SpyroEnsemble.print(f"Integral Error = {errIt:.4e}")
     SpyroEnsemble.print(f"Peak Error = {errPk:.4e}")
 
-    assert eNRMS < 0.05 and errIt < 0.05 and errPk < 0.05, "Error is too high for PML test."
+    assert (
+        eNRMS < 0.05 and errIt < 0.05 and errPk < 0.05
+    ), "Error is too high for PML test."
 
 
 if __name__ == "__main__":
