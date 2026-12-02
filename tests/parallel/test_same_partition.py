@@ -133,6 +133,34 @@ def test_members_hold_the_same_partition(
     check_same_partition(reader(path, ensemble.comm), ensemble)
 
 
+def reversed_partition_mesh(path: str, ensemble: fire.Ensemble) -> fire.MeshGeometry:
+    """Read a mesh with the parts in the opposite order on the second member.
+
+    Process r of the second member gets the cells of process SPATIAL - 1 - r
+    of the others.
+
+    Parameters
+    ----------
+    path : str
+        Mesh file.
+    ensemble : firedrake.Ensemble
+        The ensemble.
+
+    Returns
+    -------
+    firedrake.MeshGeometry
+        This member's mesh.
+    """
+    plex = fire.PETSc.DMPlex().createFromFile(path, comm=ensemble.comm)
+    arguments = same_partition(plex)
+    if ensemble.ensemble_comm.rank == 1:
+        parameters = arguments["distribution_parameters"]
+        sizes, points = parameters["partition"]
+        parts = np.split(points, np.cumsum(sizes)[:-1])
+        parameters["partition"] = (sizes[::-1].copy(), np.concatenate(parts[::-1]))
+    return fire.Mesh(plex, comm=ensemble.comm, **arguments)
+
+
 @pytest.mark.parallel([4, 6])
 def test_different_partitions_are_caught(tmp_path_factory) -> None:
     """A member with the parts in the opposite order fails the check.
@@ -143,18 +171,36 @@ def test_different_partitions_are_caught(tmp_path_factory) -> None:
         Temporary directory factory.
     """
     ensemble = fire.Ensemble(COMM_WORLD, SPATIAL)
-    path = mesh_file(tmp_path_factory, 2)
-    plex = fire.PETSc.DMPlex().createFromFile(path, comm=ensemble.comm)
-    arguments = same_partition(plex)
-    if ensemble.ensemble_comm.rank == 1:
-        # Process r gets the cells of process SPATIAL - 1 - r of the others.
-        parameters = arguments["distribution_parameters"]
-        sizes, points = parameters["partition"]
-        parts = np.split(points, np.cumsum(sizes)[:-1])
-        parameters["partition"] = (sizes[::-1].copy(), np.concatenate(parts[::-1]))
-    mesh = fire.Mesh(plex, comm=ensemble.comm, **arguments)
+    mesh = reversed_partition_mesh(mesh_file(tmp_path_factory, 2), ensemble)
     with pytest.raises(RuntimeError, match="different partitions"):
         check_same_partition(mesh, ensemble)
+
+
+@pytest.mark.parallel([4, 6])
+def test_meshes_of_two_ensembles_are_checked_apart(tmp_path_factory) -> None:
+    """A mesh that compares equal to a mesh already checked is checked too.
+
+    Firedrake numbers the meshes of each communicator from zero, and a mesh
+    compares equal to any mesh with the same number, so the first mesh of a
+    new ensemble compares equal to the first mesh of an earlier one. Keyed by
+    equality, the record of checked meshes skipped the new mesh, on the
+    processes where the earlier one was still alive: there the check
+    returned while the other processes waited in its collectives.
+
+    Parameters
+    ----------
+    tmp_path_factory : pytest.TempPathFactory
+        Temporary directory factory.
+    """
+    path = mesh_file(tmp_path_factory, 2)
+    earlier = fire.Ensemble(COMM_WORLD, SPATIAL)
+    checked = mesh_from_file(path, earlier.comm)
+    check_same_partition(checked, earlier)
+    ensemble = fire.Ensemble(COMM_WORLD, SPATIAL)
+    mesh = reversed_partition_mesh(path, ensemble)
+    with pytest.raises(RuntimeError, match="different partitions"):
+        check_same_partition(mesh, ensemble)
+    assert checked is not mesh
 
 
 @pytest.mark.parallel([4, 6])

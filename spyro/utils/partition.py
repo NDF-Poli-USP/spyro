@@ -42,8 +42,11 @@ __all__ = [
     "same_partition",
 ]
 
-#: Meshes whose partition :func:`check_same_partition` has checked.
-_CHECKED: weakref.WeakSet = weakref.WeakSet()
+#: Meshes whose partition :func:`check_same_partition` has checked, by
+#: ``id``. A mesh compares equal to any mesh with the same UFL id, and
+#: Firedrake numbers meshes per communicator, so the meshes of two ensembles
+#: can compare equal: they are told apart by identity.
+_CHECKED: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
 
 
 def coordinate_bisection(
@@ -242,7 +245,14 @@ def check_same_partition(mesh: fire.MeshGeometry, ensemble: fire.Ensemble) -> No
     RuntimeError
         On every process, if two members hold different partitions.
     """
-    if ensemble.ensemble_comm.size == 1 or mesh in _CHECKED:
+    if ensemble.ensemble_comm.size == 1:
+        return
+    # The processes decide together whether to skip, so that a process whose
+    # record differs (a mesh freed later there) cannot leave the others
+    # waiting in the collectives below.
+    checked = _CHECKED.get(id(mesh)) is mesh
+    checked = ensemble.comm.allreduce(checked, op=MPI.LAND)
+    if ensemble.ensemble_comm.allreduce(checked, op=MPI.LAND):
         return
     space = fire.VectorFunctionSpace(mesh, "DG", 0)
     centroids = fire.Function(space).interpolate(fire.SpatialCoordinate(mesh))
@@ -257,4 +267,4 @@ def check_same_partition(mesh: fire.MeshGeometry, ensemble: fire.Ensemble) -> No
             "spyro.utils.partition.same_partition (or read it with "
             "spyro.utils.partition.mesh_from_file)."
         )
-    _CHECKED.add(mesh)
+    _CHECKED[id(mesh)] = mesh
