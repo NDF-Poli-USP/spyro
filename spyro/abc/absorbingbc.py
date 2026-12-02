@@ -499,9 +499,10 @@ class AbsorbingBC(MeasureError, metaclass=ABCMeta):
         against the forward solve.
 
         Besides the current and the selected timestep sizes, the method prints
-        the method of the estimate, the runtime and memory of the estimate
-        (``spyro.utils.cost.comp_cost``, without saving them to a file), the
-        estimated timestep size, the divisors of the final time from the largest
+        the method of the estimate, the runtime of the estimate
+        (``spyro.utils.cost.comp_cost`` without memory tracing, so it can run
+        inside another ``comp_cost`` measurement, and without saving to a file),
+        the estimated timestep size, the divisors of the final time from the largest
         down to the selected one, and the ratio of the selected timestep size to
         the estimate.
         """
@@ -532,7 +533,7 @@ class AbsorbingBC(MeasureError, metaclass=ABCMeta):
 
         # Maximum timestep size
         SpyroEnsemble.print(f"Method for the Maximum Timestep Size: {method}")
-        t_ref = comp_cost("tini")
+        t_ref = comp_cost("tini", track_memory=False)
         dt_sol = Modal_Solver(self.dimension, method=method, calc_max_dt=True)
         est_dt = dt_sol.estimate_timestep(
             wave.c,
@@ -543,7 +544,7 @@ class AbsorbingBC(MeasureError, metaclass=ABCMeta):
             fraction=1.0,
             forms=wave.modal_weak_forms(),
         )
-        comp_cost("tfin", tRef=t_ref, save_time=False)
+        comp_cost("tfin", tRef=t_ref, save_time=False, track_memory=False)
         SpyroEnsemble.print(
             f"Estimated Maximum Timestep Size: {1e3 * est_dt:.{mag_add}f} ms"
         )
