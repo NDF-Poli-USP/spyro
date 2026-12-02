@@ -1,6 +1,6 @@
 # Complete documentation of `test_kmv4_triangle_reference_element`
 
-Source: [`tests/on_one_core/test_kmv4_triangle_element.py`](../on_one_core/test_kmv4_triangle_element.py) (function `test_kmv4_triangle_reference_element`, line 239).
+Source: [`tests/on_one_core/test_kmv4_triangle_element.py`](../on_one_core/test_kmv4_triangle_element.py) (function `test_kmv4_triangle_reference_element`).
 
 This is the complete, unabridged docstring. The test file keeps a reduced version that points here.
 

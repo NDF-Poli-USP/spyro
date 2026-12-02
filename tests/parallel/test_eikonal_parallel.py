@@ -682,7 +682,7 @@ def test_local_time_eikonal_3d_matches_theory_on_all_ranks(
     configurations converge at their f_est without retries with both versions.
 
     Complete documentation, with the error table over N and f_est:
-    tests/documentation_tests/test_eikonal_parallel__test_local_time_eikonal_3d_matches_theory_on_all_ranks.md
+    tests/documentation_tests/eikonal_parallel_local_time_3d.md
     """
     theory = np.log(3.0 / (3.0 - 1.5 * 0.25)) / 1.5
     eik_bnd = critical_boundary_data(

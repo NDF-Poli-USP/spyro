@@ -2,6 +2,7 @@ from firedrake import assemble, Function, MIN, VTKFile
 from numpy import abs, array, ceil, inf, log10, minimum
 from os import getcwd
 from time import perf_counter
+from warnings import warn
 from sympy import divisors
 
 from spyro.mpi.spyro_mpi import SpyroEnsemble
@@ -95,9 +96,10 @@ class ABCLayer(NRBC, MeasureError):
         or (length_z, length_x, length_y) for 3D.
     dt : `float` or `None`
         Time step used in the simulation. It is `None` if the response is not 'transient'.
-    eik_bnd : `list`
-        Properties on boundaries according to minimum values of Eikonal.
-        Structure sublist: [pnt_crit, c_bnd, eikmin, z_par, lref, sou_crit]
+    eik_bnd : `list` or `None`
+        Properties on boundaries according to minimum values of Eikonal, set by
+        `critical_boundary_points`. `None` if the Eikonal analysis was not
+        performed. Structure sublist: [pnt_crit, c_bnd, eikmin, z_par, lref, sou_crit]
         - pnt_crit : `array`
             Critical point coordinates.
         - c_bnd :  `float`
@@ -135,8 +137,8 @@ class ABCLayer(NRBC, MeasureError):
         Length of the domain in the y-direction with absorbing layer (3D).
     length_zabc : `float`
         Length of the domain in the z-direction with absorbing layer.
-    lmin : `float`
-        Minimum mesh size.
+    lmin : `float` or `None`
+        Minimum mesh size, set by `layer_size_criterion`. `None` until then.
     lref : `float`
         Reference length for the size of the absorbing layer.
     path_case_abc : `string`
@@ -327,6 +329,13 @@ class ABCLayer(NRBC, MeasureError):
         # Communicator MPI
         self.comm = comm
 
+        # Properties of the critical boundary points, set by the Eikonal analysis
+        # (critical_boundary_points). None if the analysis was not performed
+        self.eik_bnd = None
+
+        # Minimum mesh size, set by layer_size_criterion. None until then
+        self.lmin = None
+
         # Define the shape of the absorbing layer.
         self.layer_geometry = self._define_layer_shape()
 
@@ -509,7 +518,9 @@ class ABCLayer(NRBC, MeasureError):
         eik.solve_eik()
 
         # Identifying critical points
-        self.eik_bnd = eik.ident_crit_eik()
+        self.eik_bnd = validate_data_structure(
+            "eik_bnd", eik.ident_crit_eik(), "list", expected_type_element="list"
+        )
 
         # Critical point coordinates as receivers
         pcrit = [tuple(bnd[0]) for bnd in self.eik_bnd]
@@ -637,13 +648,27 @@ class ABCLayer(NRBC, MeasureError):
         Returns
         -------
         None
+
+        Raises
+        ------
+        TypeError
+            If the Eikonal analysis (`critical_boundary_points`) was not performed.
+        ValueError
+            If ``lmin`` is not positive.
         """
+
+        # Checking the Eikonal analysis, which gives the critical boundary points
+        validate_data_structure(
+            "eik_bnd", self.eik_bnd, "list", expected_type_element="list"
+        )
 
         # Determining the reference frequency
         self.det_reference_freq(fpad=fpad)
 
         # Minimum mesh size
-        self.lmin = lmin
+        self.lmin = validate_numeric(
+            "lmin", lmin, float_num=True, integer_num=True, lower_bound=0.0
+        )
 
         # Inverse of the minimum Eikonal
         z_par = self.eik_bnd[0][3]
@@ -1122,6 +1147,13 @@ class ABCLayer(NRBC, MeasureError):
         ------
         ValueError
             If ``c_max`` is smaller than ``c_bnd_max``.
+        ValueError
+            If ``final_time`` is smaller than the time at which the wave reaches
+            the absorbing boundaries.
+        TypeError
+            If ``eik_bnd`` is neither `None` nor a list of lists.
+        ValueError
+            If the minimum Eikonal in ``eik_bnd`` is not positive.
 
         Notes
         -----
@@ -1132,7 +1164,8 @@ class ABCLayer(NRBC, MeasureError):
         is extended from the original boundary, so ``c <= c_bnd_max`` and the
         reflections reach no receiver of the original domain before the final
         time if ``pad >= c_bnd_max * (final_time - t_bnd) / 2``, rounded up to a
-        multiple of ``lmin``.
+        multiple of ``lmin``. If ``final_time == t_bnd``, ``pad`` is zero and a
+        warning is issued, since no extension is added.
 
         ``t_bnd`` is the minimum Eikonal at the critical boundary points if the
         Eikonal analysis was performed. Otherwise, the wave travels from the
@@ -1167,16 +1200,29 @@ class ABCLayer(NRBC, MeasureError):
             expected_type_element="tuple",
             accept_parameter_as_none=True,
         )
+        validate_data_structure(
+            "eik_bnd",
+            self.eik_bnd,
+            "list",
+            expected_type_element="list",
+            accept_parameter_as_none=True,
+        )
 
         str_pad = "Infinite Domain Extension Based on "
 
         # Earliest time at which the wave reaches the absorbing boundaries
-        if hasattr(self, "eik_bnd"):
+        if self.eik_bnd is not None:
             str_pad += "Minimun Eikonal at Critical Boundary Points"
 
             # If Eikonal analysis was performed (see `critical_boundary_points` method)
             # Structure eikmin: [pnt_crit, c_bnd, eikmin, z_par, lref, sou_crit]
-            t_bnd = self.eik_bnd[0][2]
+            t_bnd = validate_numeric(
+                "eikmin",
+                self.eik_bnd[0][2],
+                float_num=True,
+                integer_num=True,
+                lower_bound=0.0,
+            )
         else:
             str_pad += "Minimum Distance Source-Boundary"
 
@@ -1209,8 +1255,21 @@ class ABCLayer(NRBC, MeasureError):
         # boundary after the final time
         add_dom = c_bnd_max * (final_time - t_bnd) / 2.0
 
+        if add_dom < 0.0:
+            raise ValueError(
+                f"The final time {final_time} s is smaller than the time {t_bnd} s "
+                "at which the wave reaches the absorbing boundaries. Increase "
+                "final_time."
+            )
+
         # Pad length for the infinite domain extension
         infinite_pad_len = lmin * ceil(add_dom / lmin)
+
+        if infinite_pad_len == 0.0:
+            warn(
+                "The wave reaches the absorbing boundaries at the final time, so "
+                "no domain extension is added for the infinite domain model."
+            )
 
         return infinite_pad_len
 
@@ -1227,7 +1286,7 @@ class ABCLayer(NRBC, MeasureError):
         None
         """
 
-        lmin = wave.mesh_parameters.lmin if not hasattr(self, "lmin") else self.lmin
+        lmin = wave.mesh_parameters.lmin if self.lmin is None else self.lmin
         c_bnd_max = wave.c_bnd_max
         c_max = wave.c_max
         final_time = wave.final_time

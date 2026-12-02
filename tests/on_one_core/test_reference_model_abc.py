@@ -54,7 +54,14 @@ REFERENCE_CONFIG = {
 ROUND_OFF_TOL = finfo(float32).eps
 
 
-def wave_dict(element_geometry, dimension, calc_eik, abc_type, dt_usu):
+def wave_dict(
+    element_geometry: str,
+    dimension: int,
+    calc_eik: bool,
+    abc_type: str,
+    dt_usu: float,
+    timestep_method: str,
+) -> dict:
     """Create a dictionary with parameters for the model.
 
     Parameters
@@ -70,6 +77,10 @@ def wave_dict(element_geometry, dimension, calc_eik, abc_type, dt_usu):
         Type of the absorbing boundary condition. Options: "hybrid" or "PML".
     dt_usu: `float`
         Time step of the simulation
+    timestep_method : `str`
+        Method for the stable time step, "ANALYTICAL" or "ARNOLDI". It is part
+        of the output folder, so that every case writes and reads its own
+        reference signal when the cases run in parallel (pytest-xdist).
 
     Returns
     -------
@@ -154,7 +165,13 @@ def wave_dict(element_geometry, dimension, calc_eik, abc_type, dt_usu):
     }
 
     # Define parameters for visualization
-    str_ele = element_geometry + "_" + ("Eik" if calc_eik else "NoEik")
+    str_ele = (
+        element_geometry
+        + "_"
+        + ("Eik" if calc_eik else "NoEik")
+        + "_"
+        + timestep_method
+    )
     output_folder = f"output/inf_test{dimension}d/inf_test{dimension}d" + str_ele
     dictionary["visualization"] = {  # Output folder
         "output_folder": output_folder,
@@ -209,7 +226,9 @@ def wave_instance(
     dt_usu = case_parameter(REFERENCE_CONFIG["dt"], case)
 
     # Create dictionary with parameters for the model
-    dictionary = wave_dict(element_geometry, dimension, calc_eik, abc_type, dt_usu)
+    dictionary = wave_dict(
+        element_geometry, dimension, calc_eik, abc_type, dt_usu, timestep_method
+    )
 
     # Create the acoustic wave object with HABCs
     wave = AcousticWave(dictionary=dictionary)
@@ -291,19 +310,34 @@ def test_infinite_model_abc(
 
     Notes
     -----
-    The theoretical eik_min is 83.333 ms. The marked f_est is the one whose
-    Eikonal is closest to it, among the values listed in the complete
-    documentation (ms):
+    Each case checks four stages: the minimum Eikonal, the time step selected
+    by ``check_timestep_abc`` (REFERENCE_CONFIG["dt"]), the size of the
+    extension (REFERENCE_CONFIG["pad_length"]) and the forward solves.
+
+    The theoretical eik_min is 83.333 ms. The f_est of REFERENCE_CONFIG is the
+    one whose Eikonal is closest to it among those for which the nonlinear
+    solver converges (ms, Firedrake 2025.4.1):
 
     Model          T-ele f_est   T-ele eik   Q-ele f_est   Q-ele eik
     2D, dx = 250m      0.03         84.586        0.05         93.368
-    3D, dx = 500m      0.67         54.687        0.07         78.381
+    3D, dx = 500m      0.68         55.934        0.07         78.381
 
-    In 3D with triangles the Eikonal saturates near 54.7 ms for larger f_est
-    (maximum 54.687 ms at f_est = 0.67), far from 83.333 ms.
+    The meshes are coarse, so in 3D with tetrahedra the best Eikonal is 33 %
+    below the theoretical one. With or without Eikonal analysis, the extension
+    is 3.0 km in 2D and 2.5 km in 3D.
 
-    Complete documentation, with the Eikonal value at every f_est tried:
-    tests/documentation_tests/test_reference_model_abc__test_infinite_model_abc.md
+    The time step is a divisor of the final time below the estimated stable
+    one, and ``max_divisor_tf`` selects it so that 'ANALYTICAL', which
+    overestimates the stable time step by 14 to 50 %, and 'ARNOLDI' select the
+    same time step.
+
+    With newer Firedrake, the degree 3 KMV tetrahedron has a different
+    stiffness, so the four T-3D cases are expected failures
+    (KMV3_TETRAHEDRON_XFAIL).
+
+    Complete documentation, with the Eikonal value at every f_est tried, the
+    time step tables and the comparison of Firedrake versions:
+    tests/documentation_tests/reference_model.md
     """
     if element_geometry == "T" and dimension == 3 and is_firedrake_new():
         request.applymarker(KMV3_TETRAHEDRON_XFAIL)
@@ -456,6 +490,7 @@ def abc_layer(dimension: int, dt: float | None = None) -> ABCLayer:
 C_BND_MAX, FINAL_TIME, LMIN = 3.0, 2.0, 0.04
 
 
+@pytest.mark.parametrize("t_bnd_factor", [None, 1.0, 0.5])
 @pytest.mark.parametrize("c_max", [C_BND_MAX, 4.5, 6.0])
 @pytest.mark.parametrize(
     "dimension, sources",
@@ -469,7 +504,7 @@ C_BND_MAX, FINAL_TIME, LMIN = 3.0, 2.0, 0.04
     ],
 )
 def test_layer_infinite_model_without_eikonal(
-    dimension: int, sources: list, c_max: float
+    dimension: int, sources: list, c_max: float, t_bnd_factor: float | None
 ) -> None:
     """Check that no reflection returns before the final time without Eikonal.
 
@@ -480,7 +515,10 @@ def test_layer_infinite_model_without_eikonal(
     can be faster than the boundary. A wave reflected by the boundary of the
     extension returns to the original boundary ``2 * pad / c_bnd_max`` later,
     which must not be before the final time, and the extension must not be
-    longer than needed by more than ``lmin``.
+    longer than needed by more than ``lmin``. If the final time is that
+    arrival time, no extension is added and a warning is shown. If it is
+    before, the extension would be negative, so an error asks to increase the
+    final time.
 
     Parameters
     ----------
@@ -490,6 +528,9 @@ def test_layer_infinite_model_without_eikonal(
         Source locations (z, x) or (z, x, y) in km.
     c_max : `float`
         Maximum velocity in km/s of the original domain.
+    t_bnd_factor : `float` or `None`
+        If `None`, the final time is ``FINAL_TIME``. Otherwise, it is this
+        factor times the arrival time at the nearest boundary.
 
     Returns
     -------
@@ -501,29 +542,45 @@ def test_layer_infinite_model_without_eikonal(
         for src in sources
     )
     t_bnd = dist / c_max
-    needed = C_BND_MAX * (FINAL_TIME - t_bnd) / 2.0
+    final_time = FINAL_TIME if t_bnd_factor is None else t_bnd_factor * t_bnd
+    needed = C_BND_MAX * (final_time - t_bnd) / 2.0
+    layer = abc_layer(dimension)
+    args = (LMIN, C_BND_MAX, c_max, final_time)
 
-    pad = abc_layer(dimension).layer_infinite_model(
-        LMIN, C_BND_MAX, c_max, FINAL_TIME, source_locations=sources
-    )
+    if final_time < t_bnd:
+        with pytest.raises(ValueError, match="Increase final_time"):
+            layer.layer_infinite_model(*args, source_locations=sources)
+        return
 
-    assert t_bnd + 2.0 * pad / C_BND_MAX >= FINAL_TIME - 1e-12
+    if final_time == t_bnd:
+        with pytest.warns(UserWarning, match="no domain extension"):
+            pad = layer.layer_infinite_model(*args, source_locations=sources)
+        assert pad == 0.0
+        return
+
+    pad = layer.layer_infinite_model(*args, source_locations=sources)
+
+    assert t_bnd + 2.0 * pad / C_BND_MAX >= final_time - 1e-12
     assert needed - 1e-12 <= pad < needed + LMIN
     assert isclose(pad / LMIN, round(pad / LMIN))
 
 
-@pytest.mark.parametrize("eikmin", [0.084586, 0.055934])
+@pytest.mark.parametrize("eikmin", [0.084586, 0.055934, FINAL_TIME, 1.25 * FINAL_TIME])
 def test_layer_infinite_model_with_eikonal(eikmin: float) -> None:
     """Check that no reflection returns before the final time with Eikonal.
 
     With Eikonal analysis, the earliest time at which the wave reaches the
     absorbing boundaries is the minimum Eikonal at the critical boundary
-    points, and the source locations are not used.
+    points, and the source locations are not used. If the wave reaches the
+    boundaries at the final time, no extension is added and a warning is shown.
+    If it reaches them after the final time, the extension would be negative,
+    so an error asks to increase the final time.
 
     Parameters
     ----------
     eikmin : `float`
-        Minimum Eikonal in s, those of T-2D and T-3D in test_infinite_model_abc.
+        Minimum Eikonal in s: those of T-2D and T-3D in test_infinite_model_abc,
+        the final time, and a value after the final time.
 
     Returns
     -------
@@ -533,10 +590,20 @@ def test_layer_infinite_model_with_eikonal(eikmin: float) -> None:
     # Structure of eik_bnd: [pnt_crit, c_bnd, eikmin, z_par, lref, sou_crit]
     layer.eik_bnd = [[(-0.5, 0.0), C_BND_MAX, eikmin]]
     needed = C_BND_MAX * (FINAL_TIME - eikmin) / 2.0
+    args = (LMIN, C_BND_MAX, C_BND_MAX, FINAL_TIME)
 
-    pad = layer.layer_infinite_model(
-        LMIN, C_BND_MAX, C_BND_MAX, FINAL_TIME, source_locations=[(-0.9, 0.5)]
-    )
+    if eikmin > FINAL_TIME:
+        with pytest.raises(ValueError, match="Increase final_time"):
+            layer.layer_infinite_model(*args, source_locations=[(-0.9, 0.5)])
+        return
+
+    if eikmin == FINAL_TIME:
+        with pytest.warns(UserWarning, match="no domain extension"):
+            pad = layer.layer_infinite_model(*args, source_locations=[(-0.9, 0.5)])
+        assert pad == 0.0
+        return
+
+    pad = layer.layer_infinite_model(*args, source_locations=[(-0.9, 0.5)])
 
     assert eikmin + 2.0 * pad / C_BND_MAX >= FINAL_TIME - 1e-12
     assert needed - 1e-12 <= pad < needed + LMIN
@@ -556,6 +623,49 @@ def test_layer_infinite_model_c_max_below_boundary() -> None:
         abc_layer(2).layer_infinite_model(
             LMIN, C_BND_MAX, 2.0, FINAL_TIME, source_locations=[(-0.5, 0.25)]
         )
+
+
+@pytest.mark.parametrize(
+    "eik_bnd, error",
+    [
+        ([0.084586], TypeError),  # not a list of lists
+        ([[(-0.5, 0.0), C_BND_MAX, -0.084586]], ValueError),  # negative eikmin
+    ],
+)
+def test_layer_infinite_model_invalid_eik_bnd(eik_bnd: list, error: type) -> None:
+    """Check that invalid results of the Eikonal analysis are rejected.
+
+    A new layer has no Eikonal results (``eik_bnd`` and ``lmin`` are `None`).
+    ``eik_bnd`` must be a list of lists with a positive minimum Eikonal.
+
+    Parameters
+    ----------
+    eik_bnd : `list`
+        Invalid properties of the critical boundary points.
+    error : `type`
+        Expected exception.
+
+    Returns
+    -------
+    None
+    """
+    layer = abc_layer(2)
+    assert layer.eik_bnd is None and layer.lmin is None
+
+    layer.eik_bnd = eik_bnd
+    with pytest.raises(error):
+        layer.layer_infinite_model(LMIN, C_BND_MAX, C_BND_MAX, FINAL_TIME)
+
+
+def test_layer_size_criterion_without_eikonal() -> None:
+    """Check that the layer size requires the Eikonal analysis.
+
+    Returns
+    -------
+    None
+    """
+    with pytest.raises(TypeError, match="eik_bnd"):
+        abc_layer(2).layer_size_criterion(LMIN)
 
 
 @pytest.mark.parametrize(

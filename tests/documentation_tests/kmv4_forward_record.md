@@ -1,6 +1,6 @@
 # Complete documentation of `test_kmv4_triangle_forward_record`
 
-Source: [`tests/on_one_core/test_kmv4_triangle_element.py`](../on_one_core/test_kmv4_triangle_element.py) (function `test_kmv4_triangle_forward_record`, line 526).
+Source: [`tests/on_one_core/test_kmv4_triangle_element.py`](../on_one_core/test_kmv4_triangle_element.py) (function `test_kmv4_triangle_forward_record`).
 
 This is the complete, unabridged docstring. The test file keeps a reduced version that points here.
 

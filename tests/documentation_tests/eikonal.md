@@ -1,6 +1,6 @@
 # Complete documentation of `test_eikonal`
 
-Source: [`tests/on_one_core/test_eikonal.py`](../on_one_core/test_eikonal.py) (function `test_eikonal`, line 253).
+Source: [`tests/on_one_core/test_eikonal.py`](../on_one_core/test_eikonal.py) (function `test_eikonal`).
 
 This is the complete, unabridged docstring. The test file keeps a reduced version that points here.
 
@@ -49,12 +49,28 @@ x = 1      (-0.5, 1.0)            0.25 km at 3.0 km/s
 eik_min = 0.25 km / 3.0 km/s = 83.333 ms, on x = 0 at (-0.5, 0.0) km
 (at (-0.5, 0.0, 0.5) km in 3D).
 
-Selection of f_est. The mesh size and the Eikonal degree are fixed for
-each case, and f_est is calibrated separately for each source condition
-(source_bc). The marked value (*) is the f_est with the smallest
-relative error abs(eik_min - 83.333) / 83.333 among the values for which
-the nonlinear solver converges with every supported Firedrake version
-(2025.4.1 and 2026.10.0), and is the one used by the test.
+Selection of f_est. The mesh size (100 m in 2D, 150 m in 3D) and the
+Eikonal degree are fixed for each case, and f_est is calibrated
+separately for each source condition (source_bc). The f_est used is the
+one with the smallest relative error abs(eik_min - 83.333) / 83.333
+among the values for which the nonlinear solver converges with every
+supported Firedrake version (2025.4.1 and 2026.10.0). Values (ms) at the
+selected f_est, with the degree p in parentheses:
+
+Source        Case      2D                   3D
+nearest_node  T-cons    0.06  82.942 (2)     0.05  82.070 (2)
+              Q-cons    0.05  83.744 (2)     0.08  84.377 (2)
+              T-under   0.07  82.630 (2)     0.07  83.517 (2)
+              Q-under   0.03  84.245 (4)     0.06  83.476 (3)
+local_time    T-cons    0.12  83.347 (2)     0.04  85.530 (2)
+              Q-cons    0.12  83.357 (2)     0.02  85.710 (2)
+              T-under   0.08  83.100 (2)     0.04  84.654 (2)
+              Q-under   0.03  83.334 (4)     0.03  85.424 (3)
+
+The tables below give the minimum Eikonal at every f_est tried; the
+marked value (*) is the selected f_est. For some f_est the nonlinear
+solver stalls, mostly with the underintegrated elements and the smaller
+f_est.
 
 *******************************
 Source condition 'nearest_node'
@@ -83,12 +99,12 @@ eik_min = 83.333 ms (Theoretical value)
 
 f_est   T-cons  Q-cons f_est T-under Q-under
          p = 2   p = 2         p = 2   p = 3
- 0.04   79.370  73.179  0.04   --/--  55.166
- 0.05   82.259* 75.766  0.05   --/--   --/--
- 0.06   85.344  78.548  0.06   --/--  83.476*
- 0.07   88.562  81.431  0.07  83.719* 85.902
- 0.08   91.877  84.377* 0.08  86.242  88.456
- 0.09   95.272  87.376  0.09  88.867  91.121
+ 0.04   78.971  73.179  0.04  75.218  55.166
+ 0.05   82.070* 75.766  0.05  78.211   --/--
+ 0.06   85.267  78.548  0.06  80.890  83.476*
+ 0.07   88.542  81.431  0.07  83.517* 85.902
+ 0.08   91.884  84.377* 0.08  86.164  88.456
+ 0.09   95.293  87.376  0.09  88.856  91.121
 
 *****************************
 Source condition 'local_time'
@@ -119,21 +135,21 @@ f_est  T-cons  Q-cons f_est T-under Q-under
         p = 2   p = 2         p = 2   p = 3
  0.01   --/--   --/--  0.01   --/--   --/--
  0.02   --/--  85.710* 0.02   --/--  85.061#
- 0.03  72.954  85.982  0.03   --/--  85.424*
- 0.04  85.533* 86.353  0.04   --/--  85.832
- 0.05  85.763  86.740  0.05   --/--  86.229
- 0.06  85.872  87.114  0.06   --/--  86.588
- 0.07  85.954  87.475  0.07  85.720* 86.900
- 0.08  86.029  87.827  0.08  85.968  87.165
+ 0.03  75.029  85.982  0.03   --/--  85.424*
+ 0.04  85.530* 86.353  0.04  84.654* 85.832
+ 0.05  85.760  86.740  0.05  85.099  86.229
+ 0.06  85.870  87.114  0.06  85.440  86.588
+ 0.07  85.952  87.475  0.07  85.728  86.900
+ 0.08  86.026  87.827  0.08  85.974  87.165
 
-The tables were computed with Firedrake 2025.4.1. With Firedrake
-2026.10.0 all cases pass. For 'nearest_node' the minimum Eikonal at the
-marked f_est agrees within 0.01 ms except (in ms, 2026.10.0 vs 2025.4.1):
+Firedrake versions. The tables were computed with Firedrake 2025.4.1.
+With Firedrake 2026.10.0 all cases pass. For 'nearest_node' the minimum
+Eikonal at the selected f_est agrees within 0.01 ms except (in ms,
+2026.10.0 vs 2025.4.1):
 
 Case                    2026.10.0   2025.4.1
 T-2D consistent            82.949     82.942
-T-3D consistent            82.243     82.259
-T-3D underintegrated       83.710     83.719
+T-3D underintegrated       83.562     83.517
 Q-3D underintegrated       83.302     83.476
 
 For Q-3D underintegrated the critical point is (-0.532, 0, 0.532) km with
@@ -141,9 +157,11 @@ For Q-3D underintegrated the critical point is (-0.532, 0, 0.532) km with
 to four equidistant nodes, and the installations break the tie between
 the resulting boundary minima differently.
 
-For 'local_time' the minimum Eikonal at the marked f_est agrees within
-0.01 ms. The exception is Q-3D underintegrated: f_est = 0.02 (85.061 ms,
-2.07 %) does not converge with 2026.10.0, so the test uses f_est = 0.03,
-the value with the next smallest error, which converges with both
-versions (85.424 ms, 2.51 %).
+For 'local_time' the minimum Eikonal at the selected f_est agrees within
+0.01 ms, with two exceptions. For Q-3D underintegrated, f_est = 0.02
+(85.061 ms, 2.07 %) does not converge with 2026.10.0, so the test uses
+f_est = 0.03, the value with the next smallest error, which converges
+with both versions (85.424 ms, 2.51 %). For T-3D underintegrated,
+f_est = 0.04 converges without retries with both versions and gives
+84.640 ms (1.57 %) with 2026.10.0 and 84.654 ms (1.58 %) with 2025.4.1.
 ```

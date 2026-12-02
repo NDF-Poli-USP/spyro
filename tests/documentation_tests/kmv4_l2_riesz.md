@@ -1,6 +1,6 @@
 # Complete documentation of `test_kmv4_triangle_l2_riesz_round_trip`
 
-Source: [`tests/on_one_core/test_kmv4_triangle_element.py`](../on_one_core/test_kmv4_triangle_element.py) (function `test_kmv4_triangle_l2_riesz_round_trip`, line 425).
+Source: [`tests/on_one_core/test_kmv4_triangle_element.py`](../on_one_core/test_kmv4_triangle_element.py) (function `test_kmv4_triangle_l2_riesz_round_trip`).
 
 This is the complete, unabridged docstring. The test file keeps a reduced version that points here.
 

@@ -272,7 +272,10 @@ def wave_dict(
     }
 
     # Define parameters for visualization
-    str_ele = element_geometry + "_" + ("Hom" if homogeneous else "Het")
+    # One folder per case, so that parallel runs (pytest-xdist) do not share it
+    str_ele = (
+        element_geometry + "_" + ("Hom" if homogeneous else "Het") + "_" + layer_shape
+    )
     dictionary["visualization"] = {  # Output folder
         "output_folder": f"output/modal_test{dimension}d/modal_test{dimension}d"
         + str_ele
@@ -543,8 +546,8 @@ def test_modal(wave_instance, element_geometry, dimension, layer_shape, homogene
     hypershape mesh is conforming and the analytical approximation stays within
     the tolerance. The marked f_est is the one with the smallest relative error
     abs(eik_min - eik_thr) / eik_thr, and it converges without retries with
-    Firedrake 2025.4.1 and 2026.10.0. The expected values are the fnum of the
-    FEM solvers.
+    Firedrake 2025.4.1 and 2026.10.0. The expected values are the fundamental
+    frequencies of the continuous model (exp_value in MODAL_CONFIG).
 
     Cost. Every case runs the nine solvers of MODAL_CONFIG. The 3D cases are
     marked slow. Compiling the forms costs more than the solvers: the Q-3D
@@ -566,30 +569,33 @@ def test_modal(wave_instance, element_geometry, dimension, layer_shape, homogene
 
     Heterogeneous results with Firedrake 2025.4.1 (frequencies in Hz). All the
     FEM solvers give fnum. fana is ANALYTICAL with the calibrated fitting_c and
-    fray is RAYLEIGH. In the homogeneous models every solver agrees with fnum,
-    except N2.5 (T-2D), where fana = 0.52430 and fnum = 0.51046.
+    fray is RAYLEIGH. In the homogeneous models with rectangular layers every
+    solver is within 0.03 % of fnum. With hypershape layers, T-2D N2.5 gives
+    fnum = 0.51046, fana = 0.52430 and fray = 0.51084, and T-3D N6.0 gives
+    fnum = 0.52345, fana = 0.51628 and fray = 0.52678.
 
     Case        f_est   fnum      fana      fray
-    T-2D N2.0   0.06    0.50440   0.50526   0.52768
+    T-2D N2.0   0.06    0.50230   0.49753   0.52536
     T-2D REC    0.06    0.45539   0.45256   0.47634
     Q-2D REC    0.05    0.45542   0.45832   0.47619
-    T-3D N2.4   0.05    0.51535   0.51669   0.54073
-    T-3D REC    0.05    0.42562   0.42541   0.44257
+    T-3D N2.4   0.05    0.51202   0.51162   0.53675
+    T-3D REC    0.05    0.42207   0.42106   0.43878
     Q-3D REC    0.08    0.41127   0.41427   0.42935
 
     Firedrake versions. With Firedrake 2026.10.0 all cases pass and eik_min
     agrees within 0.02 ms. The 2D frequencies are identical. In the 3D
     heterogeneous models the frequencies change (FEM deviates from the
-    expected value by up to +4.27 %, RAYLEIGH by up to +8.39 %, ANALYTICAL by
-    up to +3.35 %): the velocity is evaluated at the cell centroid, and on the
+    expected value by up to +3.43 %, RAYLEIGH by up to +8.53 %, ANALYTICAL by
+    up to +4.06 %): the velocity is evaluated at the cell centroid, and on the
     1/7 km meshes some centroids lie exactly on the interface x = 0.5, where
-    the fast or slow velocity is decided by round-off. The tolerances (4 % T
-    and 5 % Q for FEM, 9 % for RAYLEIGH and ANALYTICAL) cover both versions;
-    the smallest margins are 0.73 % (FEM) and 0.61 % (RAYLEIGH) for Q-3D REC.
+    the fast or slow velocity is decided by round-off. The tolerances (5 % for
+    FEM, 9 % for RAYLEIGH and ANALYTICAL) cover both versions; the smallest
+    margins are 0.60 % for FEM (T-3D N6.0, +4.40 % with both versions) and
+    0.47 % for RAYLEIGH (T-3D N2.4 with 2026.10.0).
 
     Complete documentation, with the Eikonal, frequency, runtime and memory
     tables of every case and the Firedrake comparison:
-    tests/documentation_tests/test_modal_solvers__test_modal.md
+    tests/documentation_tests/modal_solvers.md
     """
 
     case = (dimension, element_geometry, homogeneous, layer_shape)

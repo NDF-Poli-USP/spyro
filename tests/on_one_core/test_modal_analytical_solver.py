@@ -144,7 +144,10 @@ def wave_dict(element_geometry, dimension, layer_shape, degree_layer, homogeneou
     }
 
     # Define parameters for visualization
-    str_ele = element_geometry + "_" + ("Hom" if homogeneous else "Het")
+    # One folder per case, so that parallel runs (pytest-xdist) do not share it
+    str_ele = (
+        element_geometry + "_" + ("Hom" if homogeneous else "Het") + "_" + layer_shape
+    )
     dictionary["visualization"] = {  # Output folder
         "output_folder": f"output/modal_analytical_test{dimension}d"
         + f"/modal_analytical_test{dimension}d"
@@ -294,7 +297,7 @@ def run_modal(wave, fitting_c, exp_value, n_root=1):
     fitting_c. The cost differs by less than 2 s in a file that takes about 52 s.
 
     Complete documentation, with the evaluations and times of each method:
-    tests/documentation_tests/test_modal_analytical_solver__run_modal.md
+    tests/documentation_tests/modal_analytical_fitting.md
     """
 
     # Determining layer size
@@ -505,37 +508,37 @@ def test_modal(wave_instance, element_geometry, dimension, layer_shape, homogene
     Heterogeneous results with Firedrake 2025.4.1 (frequencies in Hz):
 
     Case        fnum      fana (optimized)   fana (usr)
-    T-2D N2.0   0.50440   0.50473            0.50526
-    T-2D REC    0.45539   0.45572            0.45256
-    Q-2D REC    0.45542   0.45625            0.45832
-    T-3D N2.4   0.51535   0.51555            0.51669
-    T-3D REC    0.42562   0.42584            0.42541
-    Q-3D REC    0.41127   0.41160            0.41427
+    T-2D N2.0   0.50230   0.50225            0.49753
+    T-2D REC    0.45539   0.45644            0.45256
+    Q-2D REC    0.45542   0.45694            0.45832
+    T-3D N2.4   0.51202   0.50852            0.51162
+    T-3D REC    0.42207   0.42590            0.42106
+    Q-3D REC    0.41127   0.42592            0.41427
 
-    The optimized values are within 0.18 % of fnum and the usr values within
-    0.73 %.
+    The optimized values are within 0.18 % of fexp and the usr values within
+    0.95 % of fnum.
 
-    Homogeneous models. Only T-2D N2.5 moves away from (0, 0, 0, 0), to
-    (0.010, 0.008, -0.022, -0.113), which takes fana from 0.52430 Hz to
-    0.51057 Hz (fnum = 0.51046 Hz). The others stop after the first gradient: with
-    an identity initial Hessian the first step of SLSQP is -g, and SLSQP takes
-    the start as converged when |g|^2 is below ftol = 1e-5. In the rectangular
-    layers (0, 0, 0, 0) already gives fexp within 0.03 %. T-3D N6.0 stays at
-    -1.37 %, because its objective is of order 1e-4 and its gradient gives
-    |g|^2 = 3.1e-6, below ftol.
+    Homogeneous models. The hypershape layers move away from (0, 0, 0, 0):
+    T-2D N2.5 to (0.011, 0.010, -0.025, -0.130), which takes fana from
+    0.52430 Hz to 0.50854 Hz (fexp = 0.50853 Hz), and T-3D N6.0 to
+    (0.010, 0.012, -0.101, -0.047), from 0.51628 Hz to 0.50130 Hz
+    (fexp = 0.50139 Hz). The rectangular layers stop after the first gradient:
+    with an identity initial Hessian the first step of SLSQP is -g, and SLSQP
+    takes the start as converged when |g|^2 is below ftol = 1e-5, and
+    (0, 0, 0, 0) already gives fexp within 0.03 %.
 
     Firedrake versions. With Firedrake 2026.10.0 all 12 cases pass, with the same
     f_est and without retries. The 2D heterogeneous results are identical. In 3D
     the velocity of the cells whose centroid lies on x = 0.5 depends on
     round-off (see test_modal_solvers.py), so c_eq and the optimized fitting_c
-    differ, and both fits end within 0.10 % of the expected values. In T-2D
-    N2.5, c_eq = c_eqref at (0, 0, 0, 0), the finite-difference gradient
-    depends on round-off and SLSQP takes a slightly different path, within
-    0.13 % of fnum.
+    differ, and both fits end within 0.10 % of the expected values. In the
+    homogeneous hypershape layers, c_eq = c_eqref at (0, 0, 0, 0), the
+    finite-difference gradient depends on round-off and SLSQP takes a slightly
+    different path, within 0.15 % of the expected value.
 
     Complete documentation, with the Eikonal, frequency, fitting_c, runtime and
     memory tables of every case and the Firedrake comparison:
-    tests/documentation_tests/test_modal_analytical_solver__test_modal.md
+    tests/documentation_tests/modal_analytical.md
     """
 
     case = (dimension, element_geometry, homogeneous, layer_shape)

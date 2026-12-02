@@ -312,33 +312,36 @@ def test_eikonal(element_geometry, dimension, element_type, source_bc):
     Source        Case       N  p  f_est  eik_min   error
     nearest_node  T-2D cons  2  4  0.09    83.164   0.20 %
                   Q-2D cons  3  4  0.03    83.908   0.69 %
-                  T-2D under 5  2  0.11    83.350   0.02 %
+                  T-2D under 3  3  0.07    83.475   0.17 %
                   Q-2D under 3  1  0.01    83.789   0.55 %
-                  T-3D cons  2  3  0.15    82.667   0.80 %
+                  T-3D cons  7  2  0.05    82.070   1.52 %
                   Q-3D cons  2  3  0.10    85.386   2.46 %
-                  T-3D under 4  1  0.19    82.222   1.33 %
+                  T-3D under 4  1  0.20    82.203   1.36 %
                   Q-3D under 4  1  0.21    84.007   0.81 %
     local_time    T-2D cons  5  4  0.05    80.904   2.92 %
                   Q-2D cons  5  4  0.05    81.368   2.36 %
                   T-2D under 6  3  0.05    81.938   1.67 %
                   Q-2D under 5  4  0.05    81.376   2.35 %
-                  T-3D cons  5  1  0.10    83.563   0.28 %
+                  T-3D cons  5  1  0.10    83.346   0.02 %
                   Q-3D cons  6  2  0.14    83.361   0.03 %
-                  T-3D under 6  1  0.20    83.084   0.30 %
+                  T-3D under 6  1  0.20    82.891   0.53 %
                   Q-3D under 6  3  0.06    83.384   0.06 %
+
+    In the triangle (T) tables of the complete documentation only the selected
+    rows were recomputed with the current code, so the selected T rows do not
+    always follow the selection rule.
 
     Firedrake versions. The tables were computed with Firedrake 2025.4.1. With
     2026.10.0 every selected configuration converges without retries and gives
-    the same minimum Eikonal within 0.01 ms, except T-3D consistent:
-    'nearest_node' gives 82.101 ms (82.667 ms with 2025.4.1) and still passes,
-    and 'local_time' gives 84.164 ms (83.563 ms) and fails (error 1.00 % against
-    atol = 5e-3). The mesh (N = 5) has 50 of its 750 tetrahedra with the
-    centroid exactly on the interface x = 0.5, where round-off in the condition
-    x < 0.5 decides the cell velocity, so the installations evaluate these cells
-    differently.
+    the same minimum Eikonal within 0.01 ms, except 'local_time' T-3D
+    consistent: 82.633 ms (83.346 ms with 2025.4.1), which passes with both
+    versions (error 0.84 % and 0.02 % against atol = 1.5e-2). The mesh (N = 5)
+    has 50 of its 750 tetrahedra with the centroid exactly on the interface
+    x = 0.5, where round-off in the condition x < 0.5 decides the cell velocity,
+    so the installations evaluate these cells differently.
 
     Complete documentation, with the table of every (N, p, f_est) tried:
-    tests/documentation_tests/test_eikonal_new__test_eikonal.md
+    tests/documentation_tests/eikonal_new.md
     """
 
     SpyroEnsemble.print(

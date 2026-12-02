@@ -1,6 +1,6 @@
 # Complete documentation of `test_eikonal`
 
-Source: [`tests/on_one_core/test_eikonal_new.py`](../on_one_core/test_eikonal_new.py) (function `test_eikonal`, line 255).
+Source: [`tests/on_one_core/test_eikonal_new.py`](../on_one_core/test_eikonal_new.py) (function `test_eikonal`).
 
 This is the complete, unabridged docstring. The test file keeps a reduced version that points here.
 
@@ -49,8 +49,6 @@ x = 1      (-0.5, 1.0)            0.25 km at 3.0 km/s
 eik_min = 0.25 km / 3.0 km/s = 83.333 ms, on x = 0 at (-0.5, 0.0) km
 (at (-0.5, 0.0, 0.5) km in 3D).
 
-eik_min = 83.333 ms (Theoretical value)
-
 Selection rule, applied separately for each source condition (source_bc).
 Successful configurations: the nonlinear solver converges at f_est - 0.01,
 f_est and f_est + 0.01 without retries, the three minimum Eikonal values
@@ -62,7 +60,29 @@ with N >= 5 are considered: with N <= 4 the source region (radius
 lmin = 1 / N >= 0.25 km) reaches the boundary x = 0, where the minimum
 Eikonal would be imposed instead of computed. N is the number of
 elements per direction (edge_length = 1 / N) and p the Eikonal degree.
-The winner (*) is the coarsest mesh, then the smallest relative error.
+The winner (*) is the coarsest mesh, then the smallest relative error:
+
+Source        Case       N  p  f_est  eik_min   error
+nearest_node  T-2D cons  2  4  0.09    83.164   0.20 %
+              Q-2D cons  3  4  0.03    83.908   0.69 %
+              T-2D under 3  3  0.07    83.475   0.17 %
+              Q-2D under 3  1  0.01    83.789   0.55 %
+              T-3D cons  7  2  0.05    82.070   1.52 %
+              Q-3D cons  2  3  0.10    85.386   2.46 %
+              T-3D under 4  1  0.20    82.203   1.36 %
+              Q-3D under 4  1  0.21    84.007   0.81 %
+local_time    T-2D cons  5  4  0.05    80.904   2.92 %
+              Q-2D cons  5  4  0.05    81.368   2.36 %
+              T-2D under 6  3  0.05    81.938   1.67 %
+              Q-2D under 5  4  0.05    81.376   2.35 %
+              T-3D cons  5  1  0.10    83.346   0.02 %
+              Q-3D cons  6  2  0.14    83.361   0.03 %
+              T-3D under 6  1  0.20    82.891   0.53 %
+              Q-3D under 6  3  0.06    83.384   0.06 %
+
+In the triangle (T) tables only the marked rows (*) were recomputed with
+the current code. The other T rows have not been rechecked, so the
+marked T rows do not always follow the selection rule.
 
 *******************************
 Source condition 'nearest_node'
@@ -126,7 +146,8 @@ Source condition 'nearest_node'
 2D - Underintegrated triangles
 ==============================
  N  p  f_est  eik_min   error
- 5  2  0.11    83.350   0.02 %*
+ 3  3  0.07    83.475   0.17 %*
+ 5  2  0.11    83.350   0.02 %
  5  3  0.12    83.604   0.33 %
  5  4  0.12    83.207   0.15 %
  6  2  0.11    84.113   0.94 %
@@ -159,13 +180,13 @@ Source condition 'nearest_node'
 3D - Consistent tetrahedra
 ==========================
  N  p  f_est  eik_min   error
- 2  3  0.15    82.667   0.80 %*
+ 2  3  0.15    82.667   0.80 %
  3  2  0.18    82.781   0.66 %
  3  3  0.19    83.896   0.68 %
  5  2  0.05    82.044   1.55 %
  6  2  0.04    84.603   1.52 %
  6  3  0.03    85.114   2.14 %
- 7  2  0.05    82.259   1.29 %
+ 7  2  0.05    82.070   1.52 %*
  7  3  0.05    82.162   1.41 %
  8  1  0.05    82.516   0.98 %
 
@@ -185,7 +206,7 @@ Source condition 'nearest_node'
 3D - Underintegrated tetrahedra
 ===============================
  N  p  f_est  eik_min   error
- 4  1  0.19    82.222   1.33 %*
+ 4  1  0.20    82.203   1.36 %*
  5  2  0.08    84.861   1.83 %
 
 ==============================
@@ -316,7 +337,7 @@ Source condition 'local_time'
 3D - Consistent tetrahedra
 ==========================
  N  p  f_est  eik_min   error
- 5  1  0.10    83.563   0.28 %*
+ 5  1  0.10    83.346   0.02 %*
  6  1  0.20    82.911   0.51 %
  6  3  0.05    84.374   1.25 %
  7  3  0.04    85.171   2.21 %
@@ -337,7 +358,7 @@ Source condition 'local_time'
 3D - Underintegrated tetrahedra
 ===============================
  N  p  f_est  eik_min   error
- 6  1  0.20    83.084   0.30 %*
+ 6  1  0.20    82.891   0.53 %*
  7  3  0.06    84.486   1.38 %
 
 ==============================
@@ -350,21 +371,17 @@ Source condition 'local_time'
  8  1  0.34    83.346   0.02 %
  8  3  0.04    85.223   2.27 %
 
-The tables were computed with Firedrake 2025.4.1. With Firedrake 2026.10.0
-every selected configuration (*) converges at its f_est without retries
+Firedrake versions. The tables were computed with Firedrake 2025.4.1.
+With Firedrake 2026.10.0 every selected configuration (*) converges at its f_est without retries
 and gives the same minimum Eikonal within 0.01 ms, except (in ms,
 2026.10.0 vs 2025.4.1):
 
 Source condition   Case              2026.10.0   2025.4.1
-'nearest_node'     T-3D consistent      82.101     82.667
-'local_time'       T-3D consistent      84.164     83.563
+'local_time'       T-3D consistent      82.633     83.346
 
-'nearest_node' T-3D consistent passes with both versions (error 1.48 %
-against 0.80 %, atol = 2.5e-2). 'local_time' T-3D consistent fails with
-2026.10.0 (error 1.00 % against atol = 5e-3). Its mesh (N = 5) has 50 of
-its 750 tetrahedra with the centroid exactly on the velocity interface
-x = 0.5, where the cell velocity is decided by round-off in the condition
-x < 0.5. With 2025.4.1 these cells are slow (83.563 ms); forcing them to
-the fast side gives 84.014 ms and moves the minimum Eikonal on x = 1 from
-511.8 to 480.7 ms, so the installations evaluate these cells differently.
+'local_time' T-3D consistent passes with both versions (error 0.84 %
+against 0.02 %, atol = 1.5e-2). Its mesh (N = 5) has 50 of its 750
+tetrahedra with the centroid exactly on the velocity interface x = 0.5,
+where the cell velocity is decided by round-off in the condition
+x < 0.5, so the installations evaluate these cells differently.
 ```

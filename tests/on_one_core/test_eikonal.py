@@ -296,31 +296,33 @@ def test_eikonal(element_geometry, dimension, element_type, source_bc):
     degree p in parentheses:
 
     Source        Case      2D                   3D
-    nearest_node  T-cons    0.06  82.942 (2)     0.05  82.259 (2)
+    nearest_node  T-cons    0.06  82.942 (2)     0.05  82.070 (2)
                   Q-cons    0.05  83.744 (2)     0.08  84.377 (2)
-                  T-under   0.07  82.630 (2)     0.07  83.719 (2)
+                  T-under   0.07  82.630 (2)     0.07  83.517 (2)
                   Q-under   0.03  84.245 (4)     0.06  83.476 (3)
-    local_time    T-cons    0.12  83.347 (2)     0.04  85.533 (2)
+    local_time    T-cons    0.12  83.347 (2)     0.04  85.530 (2)
                   Q-cons    0.12  83.357 (2)     0.02  85.710 (2)
-                  T-under   0.08  83.100 (2)     0.07  85.720 (2)
+                  T-under   0.08  83.100 (2)     0.04  84.654 (2)
                   Q-under   0.03  83.334 (4)     0.03  85.424 (3)
 
     For some f_est the nonlinear solver stalls, mostly with the underintegrated
     elements and the smaller f_est.
+
     Firedrake versions. The tables were computed with Firedrake 2025.4.1. With
     2026.10.0 all cases pass. For 'nearest_node' the minimum Eikonal at the
-    selected f_est agrees within 0.01 ms, except T-3D consistent (82.243 vs
-    82.259), T-3D underintegrated (83.710 vs 83.719) and Q-3D underintegrated
+    selected f_est agrees within 0.01 ms, except T-2D consistent (82.949 vs
+    82.942), T-3D underintegrated (83.562 vs 83.517) and Q-3D underintegrated
     (83.302 vs 83.476). For Q-3D underintegrated the critical point is
     (-0.532, 0, 0.532) km with 2026.10.0 and (-0.468, 0, 0.468) km with 2025.4.1:
     the source is snapped to four equidistant nodes, and the installations break
     the tie differently. For 'local_time' the values agree within 0.01 ms,
     except Q-3D underintegrated: f_est = 0.02 (85.061 ms, 2.07 %) does not
     converge with 2026.10.0, so the test uses f_est = 0.03, which converges
-    with both versions (85.424 ms, 2.51 %).
+    with both versions (85.424 ms, 2.51 %), and T-3D underintegrated, where
+    f_est = 0.04 gives 84.640 ms with 2026.10.0 and 84.654 ms with 2025.4.1.
 
     Complete documentation, with the Eikonal value at every f_est tried:
-    tests/documentation_tests/test_eikonal__test_eikonal.md
+    tests/documentation_tests/eikonal.md
     """
 
     SpyroEnsemble.print(

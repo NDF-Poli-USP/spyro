@@ -1,6 +1,6 @@
 # Complete documentation of `run_modal`
 
-Source: [`tests/on_one_core/test_modal_analytical_solver.py`](../on_one_core/test_modal_analytical_solver.py) (function `run_modal`, line 246).
+Source: [`tests/on_one_core/test_modal_analytical_solver.py`](../on_one_core/test_modal_analytical_solver.py) (function `run_modal`).
 
 This is the complete, unabridged docstring. The test file keeps a reduced version that points here.
 

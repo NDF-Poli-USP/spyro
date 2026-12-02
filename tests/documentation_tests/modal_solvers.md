@@ -1,6 +1,6 @@
 # Complete documentation of `test_modal`
 
-Source: [`tests/on_one_core/test_modal_solvers.py`](../on_one_core/test_modal_solvers.py) (function `test_modal`, line 361).
+Source: [`tests/on_one_core/test_modal_solvers.py`](../on_one_core/test_modal_solvers.py) (function `test_modal`).
 
 This is the complete, unabridged docstring. The test file keeps a reduced version that points here.
 
@@ -67,9 +67,12 @@ In every table eik_min increases with f_est, so the smallest error is at
 one of the two listed values around eik_thr. For the heterogeneous model
 the marked f_est is that of test_eikonal.py. Every marked f_est
 converges, without retries, with Firedrake 2025.4.1 and 2026.10.0. The
-expected values are the fnum of the FEM
-solvers; for the homogeneous rectangular layers they equal
-c / (2 (length_x + 2 pad)).
+expected values are the fundamental frequencies of the continuous model
+(exp_value in MODAL_CONFIG): exact for the rectangular layers
+(rectangular_layer_frequency) and converged on refined meshes for the
+hypershape layers. The tolerances are 5 % for the FEM solvers, which
+share the discretization error of the test mesh (at most +4.40 %, in
+T-3D N6.0), and 9 % for ANALYTICAL and RAYLEIGH.
 
 Every case runs the nine solvers of MODAL_CONFIG. The 3D cases are
 marked slow, so the CI runs them with the slow tests. In the
@@ -109,41 +112,56 @@ abs(fana - fnum) / fnum over the three heterogeneous cases of each
 dimension. fc2 has no effect on these cases: in
 c_ref = max(c_eq * f3**fc1, c_eqref * f3**fc2), where f3 is the ratio
 of the rectangular to the elliptical frequency factor, the first term is
-the larger one, so fc2 keeps its previous value of 0.3.
+the larger one, so fc2 keeps the value 0.3.
 
 Dim   fitting_c                 Max error   Max error, one parameter +-0.1
-2D    (-0.5, 0.3, -1.5, -0.9)      0.64 %         3.32 %
-3D    (-0.9, 0.3, -2.1, -1.5)      0.73 %         3.80 %
+2D    (-0.5, 0.3, -1.5, -0.9)      0.95 %         3.97 %
+3D    (-0.9, 0.3, -2.1, -1.5)      0.73 %         3.61 %
+
+Heterogeneous results with Firedrake 2025.4.1 (frequencies in Hz). All the
+FEM solvers give fnum. fana is ANALYTICAL with the calibrated fitting_c and
+fray is RAYLEIGH.
+
+Case        f_est   fnum      fana      fray
+T-2D N2.0   0.06    0.50230   0.49753   0.52536
+T-2D REC    0.06    0.45539   0.45256   0.47634
+Q-2D REC    0.05    0.45542   0.45832   0.47619
+T-3D N2.4   0.05    0.51202   0.51162   0.53675
+T-3D REC    0.05    0.42207   0.42106   0.43878
+Q-3D REC    0.08    0.41127   0.41427   0.42935
 
 Both approaches for the heterogeneous models: the calibrated fitting_c
 of this test, used without optimization, and the fitting_c optimized
 for each model separately by test_modal_analytical_solver.py, with SLSQP
-from (0, 0, 0, 0). fana in Hz and its error against fnum:
+from (0, 0, 0, 0). fana in Hz and its error against the expected value
+(the calibration above used fnum, the optimization uses the expected
+value):
 
 Case       Approach    fitting_c                           fana    Error
-T-2D N2.0  calibrated  (-0.500,  0.300, -1.500, -0.900)  0.50526  +0.17 %
-           optimized   ( 0.277,  0.006,  0.000, -0.551)  0.50473  +0.07 %
-T-2D REC   calibrated  (-0.500,  0.300, -1.500, -0.900)  0.45256  -0.62 %
-           optimized   ( 0.569,  0.174, -0.640,  0.000)  0.45572  +0.07 %
-Q-2D REC   calibrated  (-0.500,  0.300, -1.500, -0.900)  0.45832  +0.64 %
-           optimized   ( 0.056,  0.974, -0.887,  0.000)  0.45625  +0.18 %
-T-3D N2.4  calibrated  (-0.900,  0.300, -2.100, -1.500)  0.51669  +0.26 %
-           optimized   ( 0.156,  0.655, -0.168, -0.988)  0.51555  +0.04 %
-T-3D REC   calibrated  (-0.900,  0.300, -2.100, -1.500)  0.42541  -0.05 %
-           optimized   ( 0.169,  0.860, -1.032, -0.001)  0.42584  +0.05 %
-Q-3D REC   calibrated  (-0.900,  0.300, -2.100, -1.500)  0.41427  +0.73 %
-           optimized   ( 0.184,  0.857, -1.044, -0.001)  0.41160  +0.08 %
+T-2D N2.0  calibrated  (-0.500,  0.300, -1.500, -0.900)  0.49753  -0.88 %
+           optimized   ( 0.245,  0.038,  0.000, -0.551)  0.50225  +0.06 %
+T-2D REC   calibrated  (-0.500,  0.300, -1.500, -0.900)  0.45256  -0.78 %
+           optimized   ( 0.561,  0.172, -0.631,  0.000)  0.45644  +0.07 %
+Q-2D REC   calibrated  (-0.500,  0.300, -1.500, -0.900)  0.45832  +0.48 %
+           optimized   ( 0.056,  0.963, -0.877,  0.000)  0.45694  +0.18 %
+T-3D N2.4  calibrated  (-0.900,  0.300, -2.100, -1.500)  0.51162  +0.65 %
+           optimized   ( 0.158,  0.662, -0.170, -0.998)  0.50852  +0.04 %
+T-3D REC   calibrated  (-0.900,  0.300, -2.100, -1.500)  0.42106  -1.09 %
+           optimized   ( 0.162,  0.837, -1.002, -0.001)  0.42590  +0.04 %
+Q-3D REC   calibrated  (-0.900,  0.300, -2.100, -1.500)  0.41427  -2.69 %
+           optimized   ( 0.163,  0.777, -0.943, -0.001)  0.42592  +0.05 %
 
 The homogeneous models pass (0, 0, 0, 0). The optimization keeps
-(0, 0, 0, 0) for them, except for T-2D N2.5, where it finds
-(0.010, 0.008, -0.022, -0.113) and moves fana from 0.52430 Hz (+2.71 %)
-to 0.51057 Hz (+0.02 %). The others stop at the start, where the
-gradient of the objective is below the tolerance of SLSQP, and T-3D N6.0
-stays at -1.37 % (see test_modal_analytical_solver.py). With Firedrake
-2026.10.0 the optimized values of the 2D heterogeneous models are
-identical, and those of the 3D ones differ slightly, since the velocity
-of the cells with a centroid on x = 0.5 depends on round-off (see
-test_modal_analytical_solver.py).
+(0, 0, 0, 0) for the rectangular layers, where fana is within 0.03 % of
+the expected value. For the hypershape layers it moves fitting_c: T-2D
+N2.5 to (0.011, 0.010, -0.025, -0.130), which moves fana from 0.52430 Hz
+(+3.10 %) to 0.50854 Hz (+0.00 %), and T-3D N6.0 to
+(0.010, 0.012, -0.101, -0.047), from 0.51628 Hz (+2.97 %) to 0.50130 Hz
+(-0.02 %). With Firedrake 2026.10.0 the optimized values of the 2D
+heterogeneous models are identical, those of the 3D heterogeneous models
+differ, since the velocity of the cells with a centroid on x = 0.5
+depends on round-off, and those of the homogeneous hypershape models
+differ slightly (see test_modal_analytical_solver.py).
 
 Theoretical Eikonal values. eik_min is the first-arrival time on the
 absorbing boundaries (z = -1, x = 0, x = 1 and, in 3D, y = 0 and y = 1).
@@ -169,15 +187,15 @@ f_est  eik[ms]
 
 *RESULTS HOMOGENEOUS
 Frequency[Hz]    N2.5      (texe/pmem)     REC      (texe/pmem)
-ANALYTICAL    0.52430 (0.217s/1.301MB) 0.46875 (0.147s/0.452MB)
-ARNOLDI       0.51046 (0.106s/5.514MB) 0.46875 (0.096s/5.977MB)
-LANCZOS       0.51046 (0.041s/5.189MB) 0.46875 (0.048s/5.629MB)
-LOBPCG        0.51046 (0.211s/6.655MB) 0.46875 (0.219s/7.207MB)
-KRYLOVSCH_CH  0.51046 (0.051s/0.139MB) 0.46875 (0.059s/0.111MB)
-KRYLOVSCH_CG  0.51046 (0.061s/0.122MB) 0.46875 (0.059s/0.120MB)
-KRYLOVSCH_GH  0.51046 (0.049s/0.138MB) 0.46875 (0.059s/0.097MB)
-KRYLOVSCH_GG  0.51046 (0.047s/0.125MB) 0.46875 (0.058s/0.133MB)
-RAYLEIGH      0.51084 (0.244s/1.151MB) 0.46875 (0.218s/1.245MB)
+ANALYTICAL    0.52430 (0.197s/1.313MB) 0.46875 (0.158s/0.433MB)
+ARNOLDI       0.51046 (0.105s/5.540MB) 0.46875 (0.105s/5.979MB)
+LANCZOS       0.51046 (0.037s/5.189MB) 0.46875 (0.048s/5.629MB)
+LOBPCG        0.51046 (0.159s/6.656MB) 0.46875 (0.190s/7.220MB)
+KRYLOVSCH_CH  0.51046 (0.046s/0.140MB) 0.46875 (0.052s/0.110MB)
+KRYLOVSCH_CG  0.51046 (0.043s/0.095MB) 0.46875 (0.092s/0.120MB)
+KRYLOVSCH_GH  0.51046 (0.044s/0.136MB) 0.46875 (0.045s/0.123MB)
+KRYLOVSCH_GG  0.51046 (0.050s/0.140MB) 0.46875 (0.068s/0.129MB)
+RAYLEIGH      0.51084 (0.208s/1.145MB) 0.46875 (0.262s/1.276MB)
 
 *ANALYTICAL
    Case      N2.5*     REC*
@@ -194,27 +212,27 @@ f_est  eik[ms]
 
 *RESULTS HETEROGENEOUS - fitting_c = (-0.5, 0.3, -1.5, -0.9)
 Frequency[Hz]    N2.0       (texe/pmem)     REC       (texe/pmem)
-ANALYTICAL    0.50526 (0.546s/ 1.853MB) 0.45256 (0.399s/ 1.662MB)
-ARNOLDI       0.50440 (0.088s/ 7.637MB) 0.45539 (0.138s/ 8.438MB)
-LANCZOS       0.50440 (0.050s/ 7.585MB) 0.45539 (0.080s/ 8.071MB)
-LOBPCG        0.50440 (0.292s/ 9.731MB) 0.45539 (0.229s/10.373MB)
-KRYLOVSCH_CH  0.50440 (0.094s/ 0.141MB) 0.45539 (0.073s/ 0.122MB)
-KRYLOVSCH_CG  0.50440 (0.085s/ 0.098MB) 0.45539 (0.069s/ 0.132MB)
-KRYLOVSCH_GH  0.50440 (0.082s/ 0.131MB) 0.45539 (0.071s/ 0.123MB)
-KRYLOVSCH_GG  0.50440 (0.078s/ 0.138MB) 0.45539 (0.080s/ 0.110MB)
-RAYLEIGH      0.52768 (0.205s/ 1.123MB) 0.47634 (0.220s/ 1.527MB)
+ANALYTICAL    0.49753 (0.380s/ 1.834MB) 0.45256 (0.381s/ 1.762MB)
+ARNOLDI       0.50230 (0.085s/ 7.650MB) 0.45539 (0.117s/ 8.440MB)
+LANCZOS       0.50230 (0.060s/ 7.573MB) 0.45539 (0.052s/ 8.082MB)
+LOBPCG        0.50230 (0.217s/ 9.731MB) 0.45539 (0.270s/10.373MB)
+KRYLOVSCH_CH  0.50230 (0.063s/ 0.141MB) 0.45539 (0.062s/ 0.114MB)
+KRYLOVSCH_CG  0.50230 (0.058s/ 0.123MB) 0.45539 (0.078s/ 0.135MB)
+KRYLOVSCH_GH  0.50230 (0.060s/ 0.131MB) 0.45539 (0.107s/ 0.116MB)
+KRYLOVSCH_GG  0.50230 (0.062s/ 0.125MB) 0.45539 (0.087s/ 0.122MB)
+RAYLEIGH      0.52536 (0.186s/ 1.162MB) 0.47634 (0.314s/ 1.504MB)
 
 *ANALYTICAL
    Case      N2.0*     REC*
-fnum[Hz]   0.50440  0.45539
-fana[Hz]   0.50526  0.45256
-fray[Hz]   0.52768  0.47634
+fnum[Hz]   0.50230  0.45539
+fana[Hz]   0.49753  0.45256
+fray[Hz]   0.52536  0.47634
 
 *RAYLEIGH N2.0
 n_eigfunc        2      *4       6       8
-freq[Hz]   0.65545 0.52768 0.51695 0.51347
-texe[s]      0.123   0.165   0.337   0.613
-mem[MB]      0.742   1.044   2.186   3.863
+freq[Hz]   0.65200 0.52536 0.51468 0.51121
+texe[s]      0.118   0.181   0.375   0.659
+mem[MB]      0.783   1.091   2.288   4.019
 
 =======================================================
 Natural Frequency for 2D model Δx = 1000/10 m - Ele = Q
@@ -229,15 +247,15 @@ f_est  eik[ms]
 
 *RESULTS HOMOGENEOUS
 Frequency[Hz]     REC      (texe/pmem)
-ANALYTICAL    0.46875 (0.189s/0.490MB)
-ARNOLDI       0.46875 (0.127s/6.100MB)
-LANCZOS       0.46875 (0.056s/5.643MB)
-LOBPCG        0.46875 (0.097s/5.836MB)
-KRYLOVSCH_CH  0.46875 (0.071s/0.166MB)
-KRYLOVSCH_CG  0.46875 (0.074s/0.128MB)
-KRYLOVSCH_GH  0.46875 (0.068s/0.121MB)
-KRYLOVSCH_GG  0.46875 (0.054s/0.125MB)
-RAYLEIGH      0.46875 (0.258s/1.360MB)
+ANALYTICAL    0.46875 (0.130s/0.453MB)
+ARNOLDI       0.46875 (0.095s/6.081MB)
+LANCZOS       0.46875 (0.040s/5.643MB)
+LOBPCG        0.46875 (0.082s/5.837MB)
+KRYLOVSCH_CH  0.46875 (0.058s/0.141MB)
+KRYLOVSCH_CG  0.46875 (0.052s/0.103MB)
+KRYLOVSCH_GH  0.46875 (0.046s/0.171MB)
+KRYLOVSCH_GG  0.46875 (0.052s/0.117MB)
+RAYLEIGH      0.46875 (0.198s/1.325MB)
 
 *ANALYTICAL
    Case       REC*
@@ -254,15 +272,15 @@ f_est  eik[ms]
 
 *RESULTS HETEROGENEOUS - fitting_c = (-0.5, 0.3, -1.5, -0.9)
 Frequency[Hz]     REC      (texe/pmem)
-ANALYTICAL    0.45832 (0.580s/2.665MB)
-ARNOLDI       0.45542 (0.118s/8.571MB)
-LANCZOS       0.45542 (0.053s/8.086MB)
-LOBPCG        0.45542 (0.092s/8.377MB)
-KRYLOVSCH_CH  0.45542 (0.067s/0.143MB)
-KRYLOVSCH_CG  0.45542 (0.073s/0.118MB)
-KRYLOVSCH_GH  0.45542 (0.068s/0.143MB)
-KRYLOVSCH_GG  0.45542 (0.075s/0.129MB)
-RAYLEIGH      0.47619 (0.255s/1.495MB)
+ANALYTICAL    0.45832 (0.367s/2.488MB)
+ARNOLDI       0.45542 (0.109s/8.555MB)
+LANCZOS       0.45542 (0.049s/8.098MB)
+LOBPCG        0.45542 (0.088s/8.377MB)
+KRYLOVSCH_CH  0.45542 (0.087s/0.115MB)
+KRYLOVSCH_CG  0.45542 (0.061s/0.127MB)
+KRYLOVSCH_GH  0.45542 (0.061s/0.121MB)
+KRYLOVSCH_GG  0.45542 (0.062s/0.103MB)
+RAYLEIGH      0.47619 (0.201s/1.538MB)
 
 *ANALYTICAL
    Case       REC*
@@ -283,15 +301,15 @@ f_est  eik[ms]
 
 *RESULTS HOMOGENEOUS
 Frequency[Hz]    N6.0        (texe/pmem)     REC        (texe/pmem)
-ANALYTICAL    0.51628 (0.749s/  4.654MB) 0.47741 (0.667s/  2.424MB)
-ARNOLDI       0.52345 (4.440s/193.113MB) 0.47727 (5.777s/232.052MB)
-LANCZOS       0.52345 (3.152s/191.810MB) 0.47727 (4.672s/230.583MB)
-LOBPCG        0.52345 (4.863s/242.746MB) 0.47727 (5.942s/291.832MB)
-KRYLOVSCH_CH  0.52345 (2.960s/  0.110MB) 0.47727 (4.907s/  0.098MB)
-KRYLOVSCH_CG  0.52345 (3.189s/  0.119MB) 0.47727 (4.598s/  0.123MB)
-KRYLOVSCH_GH  0.52345 (3.212s/  0.135MB) 0.47727 (4.387s/  0.109MB)
-KRYLOVSCH_GG  0.52345 (3.626s/  0.128MB) 0.47727 (4.449s/  0.104MB)
-RAYLEIGH      0.52678 (2.466s/ 36.157MB) 0.47727 (2.343s/ 43.253MB)
+ANALYTICAL    0.51628 (0.594s/  4.691MB) 0.47741 (0.479s/  2.475MB)
+ARNOLDI       0.52345 (4.491s/193.117MB) 0.47727 (4.761s/232.054MB)
+LANCZOS       0.52345 (3.132s/191.812MB) 0.47727 (3.859s/230.596MB)
+LOBPCG        0.52345 (4.642s/242.748MB) 0.47727 (5.222s/291.834MB)
+KRYLOVSCH_CH  0.52345 (2.824s/  0.114MB) 0.47727 (4.321s/  0.113MB)
+KRYLOVSCH_CG  0.52345 (3.261s/  0.124MB) 0.47727 (4.245s/  0.142MB)
+KRYLOVSCH_GH  0.52345 (2.909s/  0.136MB) 0.47727 (4.097s/  0.136MB)
+KRYLOVSCH_GG  0.52345 (2.946s/  0.106MB) 0.47727 (3.954s/  0.105MB)
+RAYLEIGH      0.52678 (2.074s/ 36.177MB) 0.47727 (2.109s/ 43.242MB)
 
 *ANALYTICAL
    Case      N6.0*     REC*
@@ -302,33 +320,33 @@ fray[Hz]   0.52678  0.47727
 *EIKONAL HETEROGENEOUS
 eik_min = 83.333 ms (Theoretical value)
 f_est  eik[ms]
- 0.04  79.370
- 0.05  82.259*
- 0.06  85.344
+ 0.04  78.971
+ 0.05  82.070*
+ 0.06  85.267
 
 *RESULTS HETEROGENEOUS - fitting_c = (-0.9, 0.3, -2.1, -1.5)
 Frequency[Hz]    N2.4         (texe/pmem)     REC         (texe/pmem)
-ANALYTICAL    0.51669 ( 1.199s/  3.656MB) 0.42541 ( 1.854s/  4.636MB)
-ARNOLDI       0.51535 ( 7.437s/331.678MB) 0.42562 (24.468s/524.757MB)
-LANCZOS       0.51535 ( 5.233s/330.273MB) 0.42562 (14.862s/522.047MB)
-LOBPCG        0.51535 (14.008s/417.952MB) 0.42562 (40.075s/660.653MB)
-KRYLOVSCH_CH  0.51535 ( 7.231s/  0.119MB) 0.42562 (19.994s/  0.127MB)
-KRYLOVSCH_CG  0.51535 ( 7.134s/  0.121MB) 0.42562 (16.964s/  0.122MB)
-KRYLOVSCH_GH  0.51535 ( 6.796s/  0.141MB) 0.42562 (12.236s/  0.105MB)
-KRYLOVSCH_GG  0.51535 ( 6.687s/  0.123MB) 0.42562 (11.812s/  0.134MB)
-RAYLEIGH      0.54073 ( 3.219s/ 60.774MB) 0.44257 ( 4.738s/ 95.369MB)
+ANALYTICAL    0.51162 ( 1.016s/  3.703MB) 0.42106 ( 0.781s/  4.647MB)
+ARNOLDI       0.51202 ( 6.465s/331.676MB) 0.42207 (14.186s/524.757MB)
+LANCZOS       0.51202 ( 4.557s/330.270MB) 0.42207 ( 8.520s/522.047MB)
+LOBPCG        0.51202 (12.024s/417.985MB) 0.42207 (22.738s/660.654MB)
+KRYLOVSCH_CH  0.51202 ( 5.877s/  0.126MB) 0.42207 (10.009s/  0.127MB)
+KRYLOVSCH_CG  0.51202 ( 5.828s/  0.121MB) 0.42207 (10.312s/  0.122MB)
+KRYLOVSCH_GH  0.51202 ( 5.927s/  0.130MB) 0.42207 (10.709s/  0.105MB)
+KRYLOVSCH_GG  0.51202 ( 5.763s/  0.123MB) 0.42207 (10.451s/  0.134MB)
+RAYLEIGH      0.53675 ( 2.888s/ 60.829MB) 0.43878 ( 4.197s/ 95.368MB)
 
 *ANALYTICAL
    Case      N2.4*     REC*
-fnum[Hz]   0.51535  0.42562
-fana[Hz]   0.51669  0.42541
-fray[Hz]   0.54073  0.44257
+fnum[Hz]   0.51202  0.42207
+fana[Hz]   0.51162  0.42106
+fray[Hz]   0.53675  0.43878
 
 *RAYLEIGH N2.4
 n_eigfunc        2      *4       6
-freq[Hz]   0.61849 0.54073 0.52941
-texe[s]      2.279   3.422  13.142
-mem[MB]      9.812  60.665 207.066
+freq[Hz]   0.61336 0.53675 0.52566
+texe[s]      2.213   3.268  10.941
+mem[MB]     10.345  63.585 216.969
 
 ======================================================
 Natural Frequency for 3D model Δx = 1000/7 m - Ele = Q
@@ -343,15 +361,15 @@ f_est  eik[ms]
 
 *RESULTS HOMOGENEOUS
 Frequency[Hz]     REC        (texe/pmem)
-ANALYTICAL    0.47741 (0.693s/  3.335MB)
-ARNOLDI       0.47727 (2.868s/174.051MB)
-LANCZOS       0.47727 (1.954s/172.121MB)
-LOBPCG        0.47727 (0.737s/174.172MB)
-KRYLOVSCH_CH  0.47727 (1.727s/  0.131MB)
-KRYLOVSCH_CG  0.47727 (1.892s/  0.132MB)
-KRYLOVSCH_GH  0.47727 (1.703s/  0.144MB)
-KRYLOVSCH_GG  0.47727 (1.820s/  0.119MB)
-RAYLEIGH      0.47727 (2.027s/ 19.146MB)
+ANALYTICAL    0.47741 (0.594s/  3.243MB)
+ARNOLDI       0.47727 (2.192s/174.038MB)
+LANCZOS       0.47727 (1.543s/172.121MB)
+LOBPCG        0.47727 (0.545s/174.172MB)
+KRYLOVSCH_CH  0.47727 (1.576s/  0.144MB)
+KRYLOVSCH_CG  0.47727 (1.496s/  0.119MB)
+KRYLOVSCH_GH  0.47727 (1.519s/  0.123MB)
+KRYLOVSCH_GG  0.47727 (1.478s/  0.130MB)
+RAYLEIGH      0.47727 (1.869s/ 19.131MB)
 
 *ANALYTICAL
    Case       REC*
@@ -368,15 +386,15 @@ f_est  eik[ms]
 
 *RESULTS HETEROGENEOUS - fitting_c = (-0.9, 0.3, -2.1, -1.5)
 Frequency[Hz]     REC        (texe/pmem)
-ANALYTICAL    0.41427 (1.922s/  8.021MB)
-ARNOLDI       0.41127 (7.781s/391.781MB)
-LANCZOS       0.41127 (4.209s/389.293MB)
-LOBPCG        0.41127 (1.499s/393.876MB)
-KRYLOVSCH_CH  0.41127 (5.201s/  0.144MB)
-KRYLOVSCH_CG  0.41127 (5.315s/  0.096MB)
-KRYLOVSCH_GH  0.41127 (5.159s/  0.144MB)
-KRYLOVSCH_GG  0.41127 (5.609s/  0.122MB)
-RAYLEIGH      0.42935 (3.331s/ 38.496MB)
+ANALYTICAL    0.41427 (1.495s/  8.085MB)
+ARNOLDI       0.41127 (6.749s/391.791MB)
+LANCZOS       0.41127 (3.792s/389.292MB)
+LOBPCG        0.41127 (1.311s/393.902MB)
+KRYLOVSCH_CH  0.41127 (4.825s/  0.124MB)
+KRYLOVSCH_CG  0.41127 (4.803s/  0.111MB)
+KRYLOVSCH_GH  0.41127 (4.702s/  0.124MB)
+KRYLOVSCH_GG  0.41127 (4.660s/  0.143MB)
+RAYLEIGH      0.42935 (2.902s/ 38.513MB)
 
 *ANALYTICAL
    Case       REC*
@@ -391,13 +409,13 @@ texe[s]      2.073   3.150  11.544
 mem[MB]      7.528  36.147 123.922
 
 The tables were computed with Firedrake 2025.4.1. With Firedrake
-2026.10.0 and the final code, all cases pass (12 passed, 4 skipped, in
-141 s). eik_min agrees within 0.02 ms (in ms, 2026.10.0 vs 2025.4.1):
+2026.10.0, all cases pass (16 passed, 4 skipped, in 433 s). eik_min
+agrees within 0.02 ms (in ms, 2026.10.0 vs 2025.4.1):
 
 Case     Homogeneous         Heterogeneous
 T-2D     166.187  166.193    82.949  82.942
 Q-2D     167.703  167.703    83.744  83.744
-T-3D     164.686  164.698    82.243  82.259
+T-3D     164.686  164.698    82.065  82.070
 Q-3D     168.744  168.726    84.375  84.377
 
 In the homogeneous model every solver gives the same frequency with both
@@ -406,11 +424,11 @@ versions. In the heterogeneous model the frequencies differ as follows
 which agree with each other):
 
 Case          FEM              RAYLEIGH
-T-2D N2.0     0.50440 0.50440  0.52768 0.52768
+T-2D N2.0     0.50230 0.50230  0.52536 0.52536
 T-2D REC      0.45539 0.45539  0.47634 0.47634
 Q-2D REC      0.45542 0.45542  0.47619 0.47619
-T-3D N2.4     0.52941 0.51535  0.55614 0.54073
-T-3D REC      0.43868 0.42562  0.45670 0.44257
+T-3D N2.4     0.52573 0.51202  0.55169 0.53675
+T-3D REC      0.43493 0.42207  0.45261 0.43878
 Q-3D REC      0.42883 0.41127  0.44576 0.42935
 
 The velocity has one value per cell, evaluated at the cell centroid,
@@ -422,16 +440,17 @@ centroid lies on x = 0.5, and the values are identical.
 Deviation from the expected value with 2026.10.0 (2025.4.1) and the
 tolerance of the test:
 
-Case          FEM (4 % T, 5 % Q)  RAYLEIGH (9 %)
-T-2D N2.0     +0.00 % (+0.00 %)   +4.62 % (+4.62 %)
-T-2D REC      +0.00 % (+0.00 %)   +4.60 % (+4.60 %)
-Q-2D REC      +0.00 % (+0.00 %)   +4.56 % (+4.56 %)
-T-3D N2.4     +2.73 % (+0.00 %)   +7.92 % (+4.92 %)
-T-3D REC      +3.07 % (+0.00 %)   +7.30 % (+3.98 %)
-Q-3D REC      +4.27 % (+0.00 %)   +8.39 % (+4.40 %)
+Case          FEM (5 %)           RAYLEIGH (9 %)
+T-2D N2.0     +0.07 % (+0.07 %)   +4.67 % (+4.67 %)
+T-2D REC      -0.16 % (-0.16 %)   +4.43 % (+4.43 %)
+Q-2D REC      -0.16 % (-0.16 %)   +4.40 % (+4.40 %)
+T-3D N2.4     +3.43 % (+0.73 %)   +8.53 % (+5.60 %)
+T-3D REC      +2.16 % (-0.86 %)   +6.32 % (+3.07 %)
+Q-3D REC      +0.73 % (-3.39 %)   +4.71 % (+0.85 %)
 
-The tolerances cover both versions. The smallest margins are Q-3D REC
-with 2026.10.0: 0.73 % for FEM and 0.61 % for RAYLEIGH.
+The tolerances cover both versions. The smallest margins are 0.60 % for
+FEM, in the homogeneous T-3D N6.0 case (+4.40 % with both versions), and
+0.47 % for RAYLEIGH, in T-3D N2.4 with 2026.10.0.
 
 The ANALYTICAL frequencies of the homogeneous models and of the 2D
 heterogeneous models are identical with both versions. In 3D the
@@ -440,17 +459,12 @@ FEM does (in Hz, 2026.10.0 vs 2025.4.1, and deviation from the expected
 value, tolerance 9 %):
 
 Case          ANALYTICAL       Deviation
-T-3D N2.4     0.53261 0.51669  +3.35 % (+0.26 %)
-T-3D REC      0.43814 0.42541  +2.94 % (-0.05 %)
-Q-3D REC      0.42305 0.41427  +2.86 % (+0.73 %)
+T-3D N2.4     0.52895 0.51162  +4.06 % (+0.65 %)
+T-3D REC      0.43428 0.42106  +2.01 % (-1.09 %)
+Q-3D REC      0.42305 0.41427  -0.63 % (-2.69 %)
 
 Against the FEM frequency of its own version, ANALYTICAL is within
-1.35 % with 2026.10.0 and 0.73 % with 2025.4.1. Before the zero-mean
-load, the 2D ANALYTICAL frequencies differed by up to 5.8 % between the
-versions.
+1.35 % with 2026.10.0 and 0.95 % with 2025.4.1.
 
-With 2026.10.0, when the 3D cases still ran fewer solvers, those of Q-3D
-REC heterogeneous took 24.3 s in total (ARNOLDI 6.0 s, LANCZOS 3.8 s,
-LOBPCG 1.2 s), and those of T-3D REC heterogeneous 27.9 s (KRYLOVSCH and
-RAYLEIGH). LOBPCG reached its tolerance in every case.
+With 2026.10.0, LOBPCG reached its tolerance in every case.
 ```
