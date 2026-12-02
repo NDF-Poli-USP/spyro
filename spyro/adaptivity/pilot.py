@@ -64,6 +64,7 @@ import firedrake as fire
 import ufl
 from checkpoint_schedules import StorageType
 from firedrake.progress_bar import ProgressBar
+from scipy.spatial import cKDTree
 
 from ..domains.space import create_function_space
 from ..solvers.acoustic_wave import AcousticWave
@@ -104,12 +105,14 @@ class PilotResult:
         (including the indicator) of each shot.
     centroids : numpy.ndarray or None
         Refined-cell centroids ``(z, x)``, or ``(z, x, y)`` in 3D, gathered
-        on rank 0 when an indicator was computed.
+        on rank 0 when an indicator was computed, in the cell order of the
+        first ensemble member.
     volumes : numpy.ndarray or None
         Volumes (areas in 2D) of the refined cells, in the order of
         ``centroids``.
     indicators : numpy.ndarray or None
-        Cell indicator of each shot, ``(n_shots, n_cells)``, on rank 0.
+        Cell indicator of each shot, ``(n_shots, n_cells)``, on rank 0, in
+        the order of ``centroids`` whichever member propagated the shot.
     identity_ratios : dict of int to float
         :math:`(\\sum_K \\eta_K - \\sum_n f^n(\\lambda^n)) / 2J` of each shot
         with an adjoint (:math:`\\pm 1` up to round-off when accumulating every
@@ -314,6 +317,57 @@ def _critical_time_step(wave: AcousticWave | IsotropicWave,
         nxt = product / mass
         vector.dat.data[:] = nxt / np.sqrt(comm.allreduce(float(np.vdot(nxt, nxt))))
     return 2.0 / np.sqrt(eigenvalue)
+
+
+def _align_members(
+    parts: Sequence[tuple[np.ndarray, dict]],
+    centroids: np.ndarray,
+    volumes: np.ndarray,
+) -> dict[int, np.ndarray]:
+    """Put every ensemble member's cell values in the first member's order.
+
+    Each member distributes its own copy of the mesh, so the partitioner may
+    number the same cells differently on each one. The cells of a member are
+    matched to the first member's by their centroids.
+
+    Parameters
+    ----------
+    parts : sequence of tuple
+        ``(centroids, values)`` of each member: its refined-cell centroids,
+        and its cell values keyed by shot, in the order of those centroids.
+    centroids : numpy.ndarray
+        Refined-cell centroids of the first member, ``(n_cells, dim)``.
+    volumes : numpy.ndarray
+        Volumes (areas in 2D) of those cells; the matching tolerance is a
+        millionth of the smallest cell's size.
+
+    Returns
+    -------
+    dict of int to numpy.ndarray
+        The values of every shot, in the order of ``centroids``.
+
+    Raises
+    ------
+    RuntimeError
+        If a member's cells are not those of the first member.
+    """
+    tolerance = 1e-6 * float(np.min(volumes)) ** (1.0 / centroids.shape[1])
+    tree = cKDTree(centroids)
+    aligned = {}
+    for points, values in parts:
+        distance, order = tree.query(points)
+        if (
+            len(points) != len(centroids)
+            or distance.max(initial=0.0) > tolerance
+            or np.unique(order).size != order.size
+        ):
+            raise RuntimeError(
+                "The ensemble members do not hold the same refined cells."
+            )
+        for shot, value in values.items():
+            aligned[shot] = np.empty_like(value)
+            aligned[shot][order] = value
+    return aligned
 
 
 class _ReceiverSampler:
@@ -813,15 +867,13 @@ class TwoLevelPilot:
                 zip(self.local_shots, np.concatenate([g[1] for g in gathered], axis=1))
             )
             if self.ensemble is not None:
-                # Every member has the same mesh on the same number of
-                # processes, hence the same cells in the same order.
-                parts = self.ensemble.ensemble_comm.gather(member, root=0)
+                # Every member distributes its own copy of the mesh, and the
+                # partitioner (PT-Scotch, for one) need not number the cells
+                # alike on every member: each member's values are put in the
+                # first member's cell order by matching the centroids.
+                parts = self.ensemble.ensemble_comm.gather((centroids, member), root=0)
                 member = (
-                    {}
-                    if parts is None
-                    else {
-                        shot: values for part in parts for shot, values in part.items()
-                    }
+                    {} if parts is None else _align_members(parts, centroids, volumes)
                 )
             if member:
                 result.centroids = centroids
