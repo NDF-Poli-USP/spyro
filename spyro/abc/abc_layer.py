@@ -1,16 +1,13 @@
 from numpy import inf
 from os import getcwd
-from sympy import divisors
 
-from .abc import AbsorbingBC
+from .absorbingbc import AbsorbingBC
 from .nrbc import NRBC
 from ..mpi.spyro_mpi import SpyroEnsemble
-from ..tools.error_measure import MeasureError
 
 from .lay_len import calc_size_lay
 from ..plots.plots_habc import plot_function_layer_size
 from ..tools.abc_set_path_cases import formatting_abc_layer_type, path_to_save_abc_case
-from ..utils.error_management import validate_enum, validate_numeric, validate_parameter
 from ..utils.error_management import (
     validate_enum,
     validate_data_structure,
@@ -231,8 +228,8 @@ class ABCLayer(AbsorbingBC):
         self.nrbc = None
 
         # Create the path to save data
-        # The required abc_type argument from path_to_save_abc_layer_case() method is set to
-        # self.abc_boundary_layer_type since it is an instance of `typing.AbsorbingBCsType`.
+        # The required abc_type argument from path_to_save_abc_case() function is set
+        # to self.abc_boundary_layer_type since it is an `typing.AbsorbingBCsType`.
         self.path_save, self.case_absl, self.path_case_absl = path_to_save_abc_case(
             self.abc_boundary_layer_type,
             abc_boundary_layer_shape=self.abc_boundary_layer_shape,
@@ -241,13 +238,9 @@ class ABCLayer(AbsorbingBC):
             output_folder=output_folder,
         )
 
+        # Initializing the error measure class
         self.initialize_paths_for_error(
             output_folder=self.path_save, output_case=self.path_case_absl
-        )
-
-        # Initializing the error measure class
-        self.measure_error = MeasureError.__init__(
-            self, output_folder=self.path_save, output_case=self.path_case_abc
         )
 
     def _define_layer_shape(self):
@@ -317,6 +310,7 @@ class ABCLayer(AbsorbingBC):
 
         return formatted_str
 
+    # TODO: Review usage in branch ruben/test_nrbc_v2
     def identify_abc_layer_case(self):
         """Generate an identifier for the current layer geometry of the ABC.
 
@@ -365,6 +359,7 @@ class ABCLayer(AbsorbingBC):
 
         return case_abc
 
+    # TODO: Review usage in branch ruben/test_nrbc_v2
     def path_to_save_abc_layer_case(self, output_folder=None):
         """Create the path to save data for the current case study of the ABC scheme.
 

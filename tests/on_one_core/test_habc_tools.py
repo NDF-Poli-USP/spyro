@@ -14,6 +14,7 @@ from numpy import isclose
 from spyro.solvers.acoustic_wave import AcousticWave
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 from spyro.domains.space import create_function_space
+from spyro.tools.abc_set_path_cases import create_folder, path_to_save_abc_case
 from spyro.tools.habc_tools import layer_mask_field
 from spyro.utils.cost import comp_cost
 from tests.on_one_core.test_eikonal import EIKONAL_CONFIG, case_parameter
@@ -248,7 +249,7 @@ def run_tools(wave, method_extend, n_root=1):
     # Verify mean values
     met_str = (
         f"HABC Tools {ele_str}-{ext_str}"
-        + f" {wave.layer_ops.case_abc[:-4]} {wave.dimension}D. "
+        + f" {wave.layer_ops.case_absl[:-4]} {wave.dimension}D. "
     )
     for region, (indicator, exp_value) in regions.items():
         mean_val = assemble(wave.c * indicator * dv) / assemble(indicator * dv)

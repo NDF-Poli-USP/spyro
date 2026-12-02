@@ -36,7 +36,7 @@ from scipy.special import (
 from scipy.stats import norm as sn
 from sys import float_info
 from ...domains.space import create_function_space
-from ...io.basicio import parallel_print as pprint
+from ...mpi.spyro_mpi import SpyroEnsemble
 from .modal_forms_and_matrices import acoustic_weak_forms_c_in_stiffness
 from ...utils.error_management import (
     validate_data_structure,

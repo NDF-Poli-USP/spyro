@@ -7,14 +7,13 @@ both 2D and 3D cases, with homogeneous and heterogeneous velocity profiles.
 
 from unittest.mock import patch
 from pytest import fail, fixture, mark, skip
-from firedrake import COMM_WORLD as comm, conditional, ConvergenceError
+from firedrake import conditional, ConvergenceError
 from numpy import isclose, squeeze, zeros
 from scipy.optimize import minimize
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 from spyro.solvers.acoustic_wave import AcousticWave
 from spyro.solvers.modal.modal_ana_sol import Modal_Analytical_Solver
 from spyro.utils.cost import comp_cost
-from spyro.io.basicio import parallel_print as pprint
 from tests.on_one_core.test_eikonal import case_parameter
 from tests.on_one_core.test_modal_solvers import MODAL_CONFIG as SOLVERS_CONFIG
 

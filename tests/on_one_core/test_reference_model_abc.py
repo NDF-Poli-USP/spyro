@@ -698,7 +698,7 @@ def test_check_timestep_abc_selects_divisor(
     Parameters
     ----------
     monkeypatch : `pytest.MonkeyPatch`
-        Fixture that replaces `Modal_Solver` in `spyro.abc.abc_layer`.
+        Fixture that replaces `Modal_Solver` in `spyro.abc.absorbingbc`.
     capsys : `pytest.CaptureFixture`
         Fixture that captures the printed information.
     estimate : `float`
@@ -761,7 +761,7 @@ def test_check_timestep_abc_selects_divisor(
             calls[-1].update(fraction=fraction, forms=forms)
             return estimate
 
-    monkeypatch.setattr("spyro.abc.abc_layer.Modal_Solver", FixedEstimate)
+    monkeypatch.setattr("spyro.abc.absorbingbc.Modal_Solver", FixedEstimate)
     wave = SimpleNamespace(
         dt=4.0e-3, final_time=FINAL_TIME, c=None, function_space=None
     )
