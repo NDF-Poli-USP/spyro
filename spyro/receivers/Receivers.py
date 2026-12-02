@@ -87,6 +87,9 @@ class Receivers(Delta_projector):
         self.vom_input_indices = None
         # Injection matrices of array misfits, by target space and shape.
         self._injection_matrices = {}
+        # Vertex-only meshes of the receivers, by the arguments of
+        # receiver_interpolator they were built with.
+        self._vertex_only_meshes = {}
         if not self.automatic_adjoint:
             self.build_maps()
 
@@ -287,17 +290,33 @@ class Receivers(Delta_projector):
             An interpolation operator used to interpolate a firedrake
             function at the receiver locations.
         """
-        vom = VertexOnlyMesh(
-            self.mesh,
-            self.point_locations,
-            reorder=reorder,
-            tolerance=vom_tolerance,
-            missing_points_behaviour=vom_missing_points_behaviour,
-            redundant=vom_redundant,
-            name=vom_name,
+        # The receivers do not move, so their vertex-only mesh is built once
+        # and reused by every forward: each new one leaves objects in
+        # Firedrake's caches that are not all freed with it.
+        key = (
+            tuple(tuple(np.ravel(point).tolist()) for point in self.point_locations),
+            reorder,
+            vom_tolerance,
+            vom_missing_points_behaviour,
+            vom_redundant,
+            vom_name,
         )
-        self.vom_input_indices = self._vom_input_indices(vom)
-        V_r = self._receiver_function_space(vom)
+        if key not in self._vertex_only_meshes:
+            vom = VertexOnlyMesh(
+                self.mesh,
+                self.point_locations,
+                reorder=reorder,
+                tolerance=vom_tolerance,
+                missing_points_behaviour=vom_missing_points_behaviour,
+                redundant=vom_redundant,
+                name=vom_name,
+            )
+            self._vertex_only_meshes[key] = (
+                vom,
+                self._vom_input_indices(vom),
+                self._receiver_function_space(vom),
+            )
+        _, self.vom_input_indices, V_r = self._vertex_only_meshes[key]
         return interpolate(f, V_r)
 
     def _vom_input_indices(self, vom: MeshGeometry) -> np.ndarray:
