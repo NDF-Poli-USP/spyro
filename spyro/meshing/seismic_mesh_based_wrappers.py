@@ -2,7 +2,7 @@ import meshio
 from mpi4py import MPI
 from .meshing_utils import check_seismicmesh
 from ..mpi.spyro_mpi import SpyroEnsemble
-from firedrake import Mesh as FireMeshReader
+from ..utils.partition import mesh_from_file
 from firedrake import DistributedMeshOverlapType
 
 
@@ -89,12 +89,10 @@ def create_seismicmesh_2D_mesh_with_velocity_model(mesh_parameters):
             )
 
     mesh_parameters.comm.comm.barrier()
-    mesh = FireMeshReader(
-        'automatic_mesh.msh',
-        distribution_parameters={
-            "overlap_type": (DistributedMeshOverlapType.NONE, 0)
-        },
-        comm=mesh_parameters.comm.comm,
+    mesh = mesh_from_file(
+        "automatic_mesh.msh",
+        mesh_parameters.comm.comm,
+        overlap_type=(DistributedMeshOverlapType.NONE, 0),
     )
 
     return mesh
@@ -146,7 +144,7 @@ def create_seismicmesh_2D_mesh_homogeneous(mesh_parameters):
                 comm=MPI.COMM_SELF,
             )
         MPI.COMM_WORLD.barrier()
-        return FireMeshReader(mesh_parameters.output_file_name)
+        return mesh_from_file(mesh_parameters.output_file_name)
 
     spatial_comm = SpyroEnsemble.ensemble.comm
     if SpyroEnsemble.get_ensemble_rank() == 0:
@@ -158,7 +156,7 @@ def create_seismicmesh_2D_mesh_homogeneous(mesh_parameters):
         )
     SpyroEnsemble.ensemble.ensemble_comm.barrier()
     SpyroEnsemble.barrier()
-    return FireMeshReader(mesh_parameters.output_file_name, comm=spatial_comm)
+    return mesh_from_file(mesh_parameters.output_file_name, spatial_comm)
 
 
 def _generate_and_write_homogeneous_mesh(

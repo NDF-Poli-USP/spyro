@@ -45,6 +45,7 @@ from ..io.parallelism_wrappers import local_propagations
 from ..solvers.backward_time_integration import backward_wave_propagator
 from ..solvers.checkpointing import CheckpointManager, checkpoint_schedule
 from ..solvers.wave import Wave
+from ..utils.partition import check_same_partition
 from ..utils.physical_parameters import PhysicalParameters, _as_parameter, as_list
 from ..utils.typing import AbsorbingBCsType, AdjointType, RieszMapType
 from ..utils.utils import get_real_shot_record
@@ -355,6 +356,8 @@ class _UFLMisfit:
             The functional of those controls, the others held where they
             stand.
         """
+        # The ensemble sums the members' derivatives entry by entry.
+        check_same_partition(self.wave.mesh, self.wave.comm)
         return _ensemble_reduced_functional(
             _UFLReducedFunctional(self, names), self.wave.comm
         )

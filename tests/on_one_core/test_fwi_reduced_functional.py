@@ -127,13 +127,19 @@ def build_elastic_dictionary(material: dict, **kwargs: object) -> dict:
     return dictionary
 
 
-def build_inversion(elastic: bool, **kwargs: object) -> spyro.FullWaveformInversion:
+def build_inversion(
+    elastic: bool, mesh_file: str | None = None, **kwargs: object
+) -> spyro.FullWaveformInversion:
     """Return an inversion with its observed data generated.
 
     Parameters
     ----------
     elastic : bool
         Isotropic elastic rather than acoustic.
+    mesh_file : str, optional
+        Mesh file of the square to read, for both the real and the guess
+        model. ``None`` (the default) builds a Firedrake mesh of 0.25 km
+        triangles.
     **kwargs
         Passed to :func:`build_dictionary`.
 
@@ -149,7 +155,12 @@ def build_inversion(elastic: bool, **kwargs: object) -> spyro.FullWaveformInvers
         )
     else:
         fwi = spyro.FullWaveformInversion(dictionary=build_dictionary(**kwargs))
-    fwi.set_real_mesh(input_mesh_parameters={"edge_length": 0.25})
+    mesh = (
+        {"edge_length": 0.25}
+        if mesh_file is None
+        else {"mesh_type": "file", "mesh_file": mesh_file}
+    )
+    fwi.set_real_mesh(input_mesh_parameters=dict(mesh))
     if elastic:
         fwi.set_real_model(
             {Parameter(name): value for name, value in ELASTIC_REAL.items()}
@@ -157,7 +168,7 @@ def build_inversion(elastic: bool, **kwargs: object) -> spyro.FullWaveformInvers
     else:
         fwi.set_real_model(ACOUSTIC_REAL)
     fwi.generate_real_shot_record(save_shot_record=False)
-    fwi.set_guess_mesh(input_mesh_parameters={"edge_length": 0.25})
+    fwi.set_guess_mesh(input_mesh_parameters=dict(mesh))
     if not elastic:
         fwi.set_guess_velocity_model(constant=ACOUSTIC_GUESS)
     ALIVE.append(fwi)

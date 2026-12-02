@@ -64,6 +64,7 @@ import firedrake as fire
 import ufl
 from checkpoint_schedules import StorageType
 from firedrake.progress_bar import ProgressBar
+from mpi4py import MPI
 from scipy.spatial import cKDTree
 
 from ..domains.space import create_function_space
@@ -260,8 +261,35 @@ def broken_velocity(
     return c
 
 
-def _critical_time_step(wave: AcousticWave | IsotropicWave,
-                        iterations: int = 80) -> float:
+def _pseudo_random(x: ufl.SpatialCoordinate, phase: float) -> ufl.core.expr.Expr:
+    """A deterministic pseudo-random function of the position.
+
+    :math:`\\sin(A \\sin(w \\cdot x + \\phi))` with :math:`A = 43758.5453`
+    and :math:`w = (12.9898, 78.233, 37.719)`: the inner sine varies
+    smoothly, and its large multiple makes the outer one vary from one node
+    to the next as random numbers do.
+
+    Parameters
+    ----------
+    x : ufl.SpatialCoordinate
+        Coordinates of the mesh.
+    phase : float
+        :math:`\\phi`, one per vector component.
+
+    Returns
+    -------
+    ufl.core.expr.Expr
+        The function, with values in :math:`[-1, 1]`.
+    """
+    weights = fire.as_vector((12.9898, 78.233, 37.719)[: len(x)])
+    return ufl.sin(43758.5453 * ufl.sin(ufl.dot(weights, x) + phase))
+
+
+def _critical_time_step(
+    wave: AcousticWave | IsotropicWave,
+    tolerance: float = 1e-6,
+    max_iterations: int = 1000,
+) -> float:
     """Stability limit of the explicit scheme, by power iteration.
 
     Estimates :math:`2/\\sqrt{\\lambda_{\\max}(M^{-1}K)}` with the lumped mass
@@ -277,46 +305,72 @@ def _critical_time_step(wave: AcousticWave | IsotropicWave,
     :math:`\\lambda\\,\\nabla\\cdot u\\,\\nabla\\cdot v + 2\\mu\\,
     \\varepsilon(u):\\varepsilon(v)`.
 
+    The iteration starts from a pseudo-random function of the position
+    (:func:`_pseudo_random`) interpolated into the space: the same field
+    whatever the partition of the mesh, so the estimate does not depend on
+    the partition, up to round-off. It stops once the Rayleigh quotient
+    changes by at most ``tolerance`` relative to itself, or after
+    ``max_iterations``, and prints the number of iterations and the last
+    change. The members of the wave's ensemble then take the smallest of
+    their estimates, so that every member propagates with the same step.
+    Collective over the ensemble.
+
     Parameters
     ----------
     wave : AcousticWave or IsotropicWave
         Wave whose mesh, space and material are set.
-    iterations : int, optional
-        Number of power iterations. Default ``80``.
+    tolerance : float, optional
+        Relative change of the eigenvalue estimate at which the iteration
+        stops. Default ``1e-6``.
+    max_iterations : int, optional
+        Largest number of power iterations. Default ``1000``.
 
     Returns
     -------
     float
-        Critical time step (s).
+        Critical time step (s), the same on every ensemble member.
     """
     V = wave.function_space
     v = fire.TestFunction(V)
     u = fire.TrialFunction(V)
     measure = fire.dx(**wave.quadrature_rule)
+    x = fire.SpatialCoordinate(V.mesh())
     if isinstance(wave, IsotropicWave):
         ones = fire.Constant((1.0,) * wave.dimension)
         mass = fire.assemble(wave.rho * fire.inner(ones, v) * measure)
         stiffness = (wave.lmbda * fire.div(u) * fire.div(v)
                      + 2.0 * wave.mu * fire.inner(fire.sym(fire.grad(u)),
                                                   fire.sym(fire.grad(v)))) * measure
+        start = fire.as_vector(
+            [_pseudo_random(x, component) for component in range(wave.dimension)]
+        )
     else:
         c = wave.initial_velocity_model
         mass = fire.assemble((1.0 / (c * c)) * v * measure)
         stiffness = fire.inner(fire.grad(u), fire.grad(v)) * measure
+        start = _pseudo_random(x, 0.0)
     mass = mass.dat.data_ro.copy()
-    vector = fire.Function(V)
+    vector = fire.Function(V).interpolate(start)
     comm = V.mesh().comm
-    rng = np.random.default_rng(1234 + comm.rank)
-    vector.dat.data[:] = rng.standard_normal(vector.dat.data.shape)
     eigenvalue = 0.0
-    for _ in range(iterations):
+    change = np.inf
+    iteration = 0
+    while change > tolerance and iteration < max_iterations:
+        iteration += 1
         product = fire.assemble(fire.action(stiffness, vector)).dat.data_ro
         current = vector.dat.data_ro
+        previous = eigenvalue
         eigenvalue = (comm.allreduce(float(np.vdot(current, product)))
                       / comm.allreduce(float(np.vdot(current, mass * current))))
+        change = abs(eigenvalue - previous) / eigenvalue
         nxt = product / mass
         vector.dat.data[:] = nxt / np.sqrt(comm.allreduce(float(np.vdot(nxt, nxt))))
-    return 2.0 / np.sqrt(eigenvalue)
+    critical = wave.comm.ensemble_comm.allreduce(2.0 / np.sqrt(eigenvalue), op=MPI.MIN)
+    fire.PETSc.Sys.Print(
+        f"Critical time step {critical:.6e} s: {iteration} power iterations, "
+        f"last relative change {change:.1e}."
+    )
+    return critical
 
 
 def _align_members(
@@ -714,7 +768,8 @@ class TwoLevelPilot:
         Returns
         -------
         float
-            Critical time step (s), by power iteration.
+            Critical time step (s), by power iteration, the same on every
+            ensemble member (see :func:`_critical_time_step`).
         """
         wave = self._wave(0, mesh)
         dt = _critical_time_step(wave)

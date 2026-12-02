@@ -1,17 +1,22 @@
 """The 3D pilot gives the same result with its shots on an ensemble.
 
-Run with ``mpiexec -n 2 pytest tests/parallel/test_pilot_ensemble_3d.py``.
-Without an ensemble both shots run, one after the other, on the two
-processes; with ``Ensemble(COMM_WORLD, 1)`` each of the two members runs one
-shot on its own process. The partitions differ, so the indicators are
-matched cell by cell through the refined-cell centroids, and the time step is
-fixed: the power iteration that estimates the critical step starts from a
-random vector of each process, which depends on the partition.
+Run on two or four processes::
 
-Each member distributes its own copy of the mesh, so the members may also
-number the cells differently from one another (PT-Scotch does, from one
-member to the next): the pilot puts every member's indicator in the first
-member's cell order.
+    mpiexec -n 2 python -m pytest tests/parallel/test_pilot_ensemble_3d.py
+    mpiexec -n 4 python -m pytest tests/parallel/test_pilot_ensemble_3d.py
+
+Without an ensemble both shots run, one after the other, on all the
+processes; with two ensemble members each runs one shot on half of them, one
+process or two. The partitions differ, so the indicators are matched cell by
+cell through the refined-cell centroids. The indicator tests fix the time
+step, so that they compare the indicators alone; the time step estimated
+from the critical one is tested on its own, the same on every member and
+without an ensemble.
+
+Each member distributes its own copy of the mesh. spyro gives every member
+the same partition, but the pilot does not rely on it: it puts every
+member's indicator in the first member's cell order, which the test of a
+member that numbers the cells differently checks.
 """
 
 import firedrake as fire
@@ -50,6 +55,17 @@ def box_mesh(tmp_path_factory) -> str:
         path = str(tmp_path_factory.mktemp("meshes") / "box.msh")
         femwavemesh.generate_mesh_3d(path, BOX, femwavemesh.UniformSize(0.25))
     return COMM_WORLD.bcast(path, root=0)
+
+
+def two_members() -> Ensemble:
+    """The ensemble of two members, on half of the processes each.
+
+    Returns
+    -------
+    firedrake.Ensemble
+        One or two processes per member.
+    """
+    return Ensemble(COMM_WORLD, COMM_WORLD.size // 2)
 
 
 def fixed_step(critical: float) -> float:
@@ -103,7 +119,7 @@ def assert_same_indicators(spatial, shared) -> None:
         assert difference <= 1e-12 * np.abs(reference).max()
 
 
-@pytest.mark.skipif(COMM_WORLD.size != 2, reason="needs two processes")
+@pytest.mark.skipif(COMM_WORLD.size not in (2, 4), reason="needs 2 or 4 processes")
 def test_pilot_ensemble_matches_spatial(tmp_path_factory) -> None:
     """Trace errors, identities and indicators agree to round-off.
 
@@ -123,7 +139,7 @@ def test_pilot_ensemble_matches_spatial(tmp_path_factory) -> None:
         case,
         velocity,
         window=offset_window,
-        ensemble=Ensemble(COMM_WORLD, 1),
+        ensemble=two_members(),
         dt_rule=fixed_step,
     ).run(path, compute_indicator=True)
     assert spatial.dt == shared.dt == 6e-4
@@ -138,7 +154,7 @@ def test_pilot_ensemble_matches_spatial(tmp_path_factory) -> None:
     assert_same_indicators(spatial, shared)
 
 
-@pytest.mark.skipif(COMM_WORLD.size != 2, reason="needs two processes")
+@pytest.mark.skipif(COMM_WORLD.size not in (2, 4), reason="needs 2 or 4 processes")
 def test_pilot_ensemble_members_numbered_differently(
     tmp_path_factory, monkeypatch
 ) -> None:
@@ -193,7 +209,34 @@ def test_pilot_ensemble_members_numbered_differently(
         case,
         velocity,
         window=offset_window,
-        ensemble=Ensemble(COMM_WORLD, 1),
+        ensemble=two_members(),
         dt_rule=fixed_step,
     ).run(path, compute_indicator=True)
     assert_same_indicators(spatial, shared)
+
+
+@pytest.mark.skipif(COMM_WORLD.size not in (2, 4), reason="needs 2 or 4 processes")
+def test_estimated_time_step_is_common(tmp_path_factory) -> None:
+    """The estimated critical step is the same on every member and without one.
+
+    The power iteration that estimates the critical step of the refined mesh
+    (the one :meth:`TwoLevelPilot.run` takes its time step from) starts from
+    the same field whatever the partition, and the members take the smallest
+    of their estimates; without an ensemble the mesh is partitioned over all
+    the processes, otherwise than on any member.
+
+    Parameters
+    ----------
+    tmp_path_factory : pytest.TempPathFactory
+        Temporary directory factory (the mesh is written on rank 0).
+    """
+    path = box_mesh(tmp_path_factory)
+    case = dictionary(n_shots=2)
+    velocity = spyro_velocity(model())
+    spatial = TwoLevelPilot(case, velocity)
+    expected = spatial.critical_time_step(spatial.load_meshes(path, 1)[-1])
+    pilot = TwoLevelPilot(case, velocity, ensemble=two_members())
+    step = pilot.critical_time_step(pilot.load_meshes(path, 1)[-1])
+    steps = pilot.ensemble.ensemble_comm.allgather(step)
+    assert steps == [step] * len(steps)
+    assert step == pytest.approx(expected, rel=1e-6)

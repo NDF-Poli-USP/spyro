@@ -1,7 +1,7 @@
 import numpy as np
-from firedrake import Mesh as FireMeshReader
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 from ..io.segy_io import create_segy_from_grid
+from ..utils.partition import mesh_from_file
 from .meshing_gmsh2d import (
     build_gmsh_geometry_and_groups,
     apply_structured_winslow_smoothing2d,
@@ -184,9 +184,9 @@ class AutomaticMesh:
                     self.comm.ensemble_comm.barrier()
                 self.comm.comm.barrier()
                 SpyroEnsemble.print("Loading mesh.")
-                return FireMeshReader(self.output_file_name, comm=self.comm.comm)
+                return mesh_from_file(self.output_file_name, self.comm.comm)
             else:
-                return FireMeshReader(self.output_file_name)
+                return mesh_from_file(self.output_file_name)
         elif self.mesh_type == "gmsh_mesh":
             return self.create_gmsh_2D_mesh()
         else:
@@ -712,6 +712,6 @@ class AutomaticMesh:
                 self.comm.ensemble_comm.barrier()
             self.comm.comm.barrier()
             SpyroEnsemble.print("Loading mesh into Firedrake.")
-            return FireMeshReader(self.output_file_name, comm=self.comm.comm)
+            return mesh_from_file(self.output_file_name, self.comm.comm)
         else:
-            return FireMeshReader(self.output_file_name)
+            return mesh_from_file(self.output_file_name)

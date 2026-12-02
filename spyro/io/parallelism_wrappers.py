@@ -6,6 +6,8 @@ import glob
 import numpy as np
 import firedrake as fire
 
+from ..utils.partition import check_same_partition
+
 
 def run_in_one_core_and_broadcast(func):
     def wrapper(*args, **kwargs):
@@ -435,6 +437,8 @@ def ensemble_gradient(func):
             grad_total = fire.Function(args[0].function_space)
 
             comm.comm.barrier()
+            # The ensemble sums the members' gradients entry by entry.
+            check_same_partition(args[0].mesh, comm)
             grad_total = comm.allreduce(grad, grad_total)
             grad_total /= comm.ensemble_comm.size
 

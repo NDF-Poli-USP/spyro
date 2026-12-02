@@ -8,6 +8,7 @@ import firedrake.adjoint as fire_ad
 
 from checkpoint_schedules import CheckpointSchedule
 from .checkpointing import checkpoint_schedule
+from ..utils.partition import check_same_partition
 from ..utils.physical_parameters import (
     PhysicalParameters, as_list, _as_parameter,
 )
@@ -351,6 +352,7 @@ pyadjoint.ReducedFunctional or None
         # would make every single-control caller unwrap by hand.
         control = controls[0] if len(controls) == 1 else controls
 
+        self._check_partitions()
         self.reduced_functional = fire_ad.EnsembleReducedFunctional(
             functional,
             control,
@@ -434,6 +436,7 @@ pyadjoint.ReducedFunctional or None
         ]
         control = controls[0] if len(controls) == 1 else controls
 
+        self._check_partitions()
         return fire_ad.EnsembleReducedFunctional(
             functional,
             control,
@@ -441,6 +444,22 @@ pyadjoint.ReducedFunctional or None
             scatter_control=True,
             tape=self._tape,
         )
+
+    def _check_partitions(self) -> None:
+        """Check that every ensemble member partitions the controls alike.
+
+        The ensemble sums the members' derivatives entry by entry, which
+        needs the same partition of the controls' mesh on every member (see
+        :func:`~spyro.utils.partition.check_same_partition`).
+
+        Raises
+        ------
+        RuntimeError
+            If two members hold different partitions.
+        """
+        for control in self.controls:
+            if isinstance(control, fire.Function):
+                check_same_partition(control.function_space().mesh(), self.ensemble)
 
     def recompute_functional(self, control_value: object) -> object:
         """Re-evaluate the reduced functional at a new control value.

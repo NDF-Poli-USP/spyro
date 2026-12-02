@@ -39,6 +39,7 @@ from tests.on_one_core.test_fwi_reduced_functional import (
     ELASTIC_VMIN,
     build_inversion,
 )
+from tests.on_one_core.test_partition import rectangle_file
 
 AUTOMATED = AdjointType.AUTOMATED_ADJOINT
 UFL = AdjointType.UFL_DERIVED_ADJOINT
@@ -192,6 +193,40 @@ def test_three_members_match_the_tape(elastic: bool, settings: dict) -> None:
         Settings of the UFL-derived adjoint.
     """
     check_ensemble(elastic, settings, serial=False)
+
+
+@pytest.mark.parallel(4)
+def test_members_of_two_processes_match_spatial(tmp_path_factory: object) -> None:
+    """Two members of two processes match the shots run on all four.
+
+    The mesh is read from a file, which every member partitions alike, and
+    the ensemble sums the members' derivatives entry by entry, under either
+    adjoint. The reference runs the shots one after the other on the four
+    processes with the UFL-derived adjoint: the automated adjoint's tape does
+    not sum shots run one after the other.
+
+    Parameters
+    ----------
+    tmp_path_factory : pytest.TempPathFactory
+        Temporary directory factory (the mesh is written on rank 0).
+    """
+    path = None
+    if fire.COMM_WORLD.rank == 0:
+        path = rectangle_file(tmp_path_factory.mktemp("meshes"))
+    path = fire.COMM_WORLD.bcast(path, root=0)
+    shots = sources(2)
+    serial = build_inversion(
+        False, mesh_file=path, sources=shots, parallelism="spatial"
+    )
+    assert serial.comm.comm.size == 4
+    reference = serial.reduced_functional(adjoint_type=UFL)
+    value, slope = reference.value, directional_derivative(reference)
+    for adjoint_type in (UFL, AUTOMATED):
+        ensemble = build_inversion(False, mesh_file=path, sources=shots)
+        assert ensemble.comm.ensemble_comm.size == ensemble.comm.comm.size == 2
+        functional = ensemble.reduced_functional(adjoint_type=adjoint_type)
+        assert functional.value == pytest.approx(value, rel=1e-12)
+        assert directional_derivative(functional) == pytest.approx(slope, rel=1e-10)
 
 
 def check_run_fwi(elastic: bool) -> None:

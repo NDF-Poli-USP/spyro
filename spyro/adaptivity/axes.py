@@ -26,6 +26,8 @@ import firedrake as fire
 import numpy as np
 from mpi4py import MPI
 
+from ..utils.partition import same_partition
+
 __all__ = ["read_mesh", "to_femwavemesh_axes", "to_spyro_axes", "spyro_velocity"]
 
 #: Column of femwavemesh's ``(x, y, z)`` that each of spyro's ``(z, x, y)``
@@ -72,7 +74,10 @@ def read_mesh(path: str | PathLike, comm: MPI.Comm) -> fire.MeshGeometry:
     """Read a femwavemesh mesh in spyro's coordinates.
 
     A 2D mesh is read as it is; a 3D mesh has its coordinates permuted from
-    ``(x, y, z)`` to ``(z, x, y)`` (see the module docstring).
+    ``(x, y, z)`` to ``(z, x, y)`` (see the module docstring). The mesh is
+    distributed with :func:`~spyro.utils.partition.same_partition`, so that
+    every ensemble member reading the same file on the same number of
+    processes holds the same partition.
 
     Parameters
     ----------
@@ -95,7 +100,7 @@ def read_mesh(path: str | PathLike, comm: MPI.Comm) -> fire.MeshGeometry:
         plex.setCoordinates(coordinates)
     # The name firedrake.Mesh gives the topology of a mesh read from a file.
     plex.setName(f"{fire.mesh.DEFAULT_MESH_NAME}_topology")
-    return fire.Mesh(plex, comm=comm)
+    return fire.Mesh(plex, comm=comm, **same_partition(plex))
 
 
 def spyro_velocity(
