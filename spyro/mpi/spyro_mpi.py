@@ -76,10 +76,12 @@ class SpyroEnsemble:
 
     @classmethod
     def initialize(cls, config: ParallelismConfig):
-        cls.ensemble = Ensemble(
-            COMM_WORLD,
-            config.get_number_of_cores(),
-        )
+        cores = config.get_number_of_cores()
+        # Splitting COMM_WORLD is collective over every process: an ensemble
+        # with the same split is kept, so that ensemble members can build
+        # different numbers of waves (one per shot of their own).
+        if not (isinstance(cls.ensemble, Ensemble) and cls.ensemble.comm.size == cores):
+            cls.ensemble = Ensemble(COMM_WORLD, cores)
 
         cls.config = config
 

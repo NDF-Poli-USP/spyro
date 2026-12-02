@@ -16,6 +16,7 @@ import os
 import warnings
 
 from spyro.mpi.spyro_mpi import SpyroEnsemble
+from ..utils.partition import mesh_from_file
 from .parallelism_wrappers import ensemble_save, ensemble_load
 from ..version_control import is_firedrake_new
 from .segy_io import read_segy_velocity_model
@@ -181,21 +182,21 @@ def read_mesh(mesh_parameters):
     Returns
     -------
     mesh : firedrake.Mesh
-        The distributed mesh across ensemble communicator.
+        The distributed mesh across ensemble communicator, with the same
+        partition on every ensemble member (see
+        :func:`~spyro.utils.partition.mesh_from_file`).
     """
     method = mesh_parameters.method
     mshname = mesh_parameters.mesh_file
 
     if method == "CG_triangle" or method == "mass_lumped_triangle":
-        mesh = fire.Mesh(
+        mesh = mesh_from_file(
             mshname,
-            comm=SpyroEnsemble.ensemble.comm,
-            distribution_parameters={
-                "overlap_type": (fire.DistributedMeshOverlapType.NONE, 0)
-            },
+            SpyroEnsemble.ensemble.comm,
+            overlap_type=(fire.DistributedMeshOverlapType.NONE, 0),
         )
     else:
-        mesh = fire.Mesh(mshname, comm=SpyroEnsemble.ensemble.comm)
+        mesh = mesh_from_file(mshname, SpyroEnsemble.ensemble.comm)
 
     SpyroEnsemble.print(
         "INFO: Distributing %d propagation(s) across %d core(s). \

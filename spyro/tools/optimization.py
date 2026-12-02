@@ -20,15 +20,19 @@ from ..reduced_functionals.lumped_l2 import _inverse_sqrt_lumped_mass
 from ..utils.physical_parameters import as_list
 
 
-# pyadjoint's TAOSolver._tao_reasons reads PETSc.TAO.Reason, which petsc4py 3.26
-# removed in favour of PETSc.TAO.ConvergedReason. PETSc.TAO is an immutable C
-# extension type that cannot be used as an attribute alias; instead the property
-# is overridden in the pyadjoint's TAOSolver class.
+# pyadjoint's TAOSolver._tao_reasons reads PETSc.TAO.Reason up to its 2026.10.0
+# release, and petsc4py 3.26 removed that name in favour of
+# PETSc.TAO.ConvergedReason. PETSc.TAO is an immutable C extension type that
+# cannot be used as an attribute alias; instead, the property of pyadjoint's
+# TAOSolver class is replaced with the one of pyadjoint's main branch. It keeps
+# the attributes as they are, without int(): in newer petsc4py, ConvergedReason
+# is an IntEnum, whose dir() also lists the methods of int. Remove this once
+# spyro requires a pyadjoint release that reads PETSc.TAO.ConvergedReason.
 from petsc4py import PETSc
 if not hasattr(PETSc.TAO, "Reason") and hasattr(PETSc.TAO, "ConvergedReason"):
     def _tao_reasons(self, _PETSc=PETSc):
         return {
-            int(getattr(_PETSc.TAO.ConvergedReason, key)): key
+            getattr(_PETSc.TAO.ConvergedReason, key): key
             for key in dir(_PETSc.TAO.ConvergedReason)
             if not key.startswith("_")
         }
@@ -193,10 +197,16 @@ def minimize_with_tao(
         PETSc options for TAO, such as ``{"tao_max_it": 20}``. The method is
         always BQNLS, TAO's bound-constrained quasi-Newton method.
     record : callable, optional
-        Called ``record(iteration, functional, controls)`` after each
-        iteration TAO accepts, with the controls it stands at as a list of
-        fresh fields. The starting point is not reported: it is the value the
-        caller already has, from evaluating the functional to get here.
+        Called ``record(iteration, functional, controls, gradient_norm)``
+        after each iteration TAO accepts, with the controls it stands at as a
+        list of fresh fields and TAO's norm of the projected gradient there
+        (in the lumped :math:`L^2` metric, without the components of the
+        active bounds). The starting point is not reported: it is the value the
+        caller already has, from evaluating the functional to get here. When
+        it returns a true value the optimization ends at that iterate, which
+        is returned without the warning of an unconverged stop: this is how
+        a caller interrupts TAO between accepted iterates, for instance to
+        change the discretization.
 
     Returns
     -------
@@ -254,17 +264,26 @@ def minimize_with_tao(
         vec_interface.from_petsc(tao.getSolution(), iterate)
         return lumped_functional.map_result(iterate)
 
+    stopped_by_record = False
     if record is not None:
         def monitor(tao):
-            iteration, functional = tao.getSolutionStatus()[:2]
-            if iteration:
-                record(iteration, functional, iterate_of(tao))
+            nonlocal stopped_by_record
+            iteration, functional, gradient_norm = tao.getSolutionStatus()[:3]
+            if iteration and record(
+                iteration, functional, iterate_of(tao), gradient_norm
+            ):
+                # TAO's own convergence test runs right after the monitor and
+                # ends the solve on an exhausted iteration limit.
+                stopped_by_record = True
+                tao.setMaximumIterations(iteration)
 
         solver.tao.setMonitor(monitor)
 
     try:
         return lumped_functional.map_result(as_list(solver.solve()))
     except TAOConvergenceError as error:
+        if stopped_by_record:
+            return iterate_of(solver.tao)
         warnings.warn(
             f"{error} Returning the last iterate raise the iteration limit "
             "or loosen the tolerances in the TAO options if the optimization "

@@ -6,6 +6,8 @@ import glob
 import numpy as np
 import firedrake as fire
 
+from ..utils.partition import check_same_partition
+
 
 def run_in_one_core_and_broadcast(func):
     def wrapper(*args, **kwargs):
@@ -263,6 +265,33 @@ def is_owner(ens_comm, rank):
     return owner
 
 
+def local_propagations(wave) -> list[list[int]]:
+    """Return the shots of each propagation this ensemble member runs.
+
+    The same distribution :func:`ensemble_propagator` applies: under spatial
+    parallelism with several sources, every source is a propagation of its
+    own on the single member; otherwise each member runs the propagations
+    it owns.
+
+    Parameters
+    ----------
+    wave : Wave
+        Wave whose shots are distributed.
+
+    Returns
+    -------
+    list of list of int
+        The shots of each propagation, in the order they are run.
+    """
+    if wave.parallelism_type == "spatial" and wave.number_of_sources > 1:
+        return [[snum] for snum in range(wave.number_of_sources)]
+    return [
+        shots
+        for propagation_id, shots in enumerate(wave.shot_ids_per_propagation)
+        if is_owner(wave.comm, propagation_id)
+    ]
+
+
 def delete_tmp_files(wave):
     """Delete temporary numpy files associated with a wave object."""
     str_id = f"*{wave.random_id_string}.npy"
@@ -284,9 +313,17 @@ def ensemble_propagator(func):
     wrapper : callable
         A decorator function that wraps the original propagator function with
         ensemble parallelism logic.
+
+    Notes
+    -----
+    Shots named by the caller through ``source_nums`` are propagated as they
+    are, on the calling ensemble member alone: which member propagates what
+    is then the caller's business, see :func:`local_propagations`.
     """
 
     def wrapper(*args, **kwargs):
+        if kwargs.get("source_nums") is not None:
+            return func(*args, **kwargs)
         if args[0].parallelism_type != "spatial" or args[0].number_of_sources == 1:
             shot_ids_per_propagation_list = args[0].shot_ids_per_propagation
             _comm = args[0].comm
@@ -355,6 +392,19 @@ def ensemble_functional(func):
             J_total[0] /= comm.comm.size
 
         elif args[0].parallelism_type == "spatial" and args[0].number_of_sources > 1:
+            evaluation_mode = kwargs.get("evaluation_mode")
+            try:
+                is_per_timestep = evaluation_mode.name == "PER_TIMESTEP"
+            except AttributeError:
+                is_per_timestep = False
+            if is_per_timestep:
+                # PER_TIMESTEP accumulation runs inside a single source's
+                # forward solve; the serial-shot loop switches sources outside
+                # this call, so ``misfit`` (args[1]) already belongs to the
+                # current source. Evaluate it directly instead of indexing a
+                # per-source residual list (which is a single-step residual
+                # here and would raise IndexError).
+                return func(*args, **kwargs)
             residual_list = args[1]
             J_total = np.zeros((1))
 
@@ -387,6 +437,8 @@ def ensemble_gradient(func):
             grad_total = fire.Function(args[0].function_space)
 
             comm.comm.barrier()
+            # The ensemble sums the members' gradients entry by entry.
+            check_same_partition(args[0].mesh, comm)
             grad_total = comm.allreduce(grad, grad_total)
             grad_total /= comm.ensemble_comm.size
 

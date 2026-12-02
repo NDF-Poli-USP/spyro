@@ -72,7 +72,8 @@ def compute_functional(
         - dt : float
             Time step size.
     misfit : numpy.ndarray
-        Misfit array of shape (n_time_steps, n_receivers) containing
+        Misfit array of shape (n_time_steps, n_receivers), with a trailing
+        component axis for a vector (elastic) record, containing
         the difference between observed and real (or synthetic) data.
     evaluation_mode : FunctionalEvaluationMode, optional
         The mode in which to evaluate the functional. Default is
@@ -119,7 +120,8 @@ def compute_functional(
 
     J = 0
     for rn in range(num_receivers):
-        J += np.trapezoid(misfit[:, rn] ** 2, dx=dt)
+        # Integrate in time (axis 0); a vector record adds its components.
+        J += np.sum(np.trapezoid(misfit[:, rn] ** 2, dx=dt, axis=0))
 
     J *= 0.5
 
@@ -715,6 +717,11 @@ def get_real_shot_record(wave):
             return real_shot_record[wave.current_sources[0]]
         if real_shot_record.ndim == single_shot_ndim:
             return real_shot_record
+        if (
+            real_shot_record.ndim >= 3
+            and real_shot_record.shape[2] == wave.number_of_receivers
+        ):
+            return real_shot_record[wave.current_sources[0]]
 
     if isinstance(real_shot_record, (list, tuple)):
         if (
