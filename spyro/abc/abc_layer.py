@@ -1,11 +1,23 @@
 from numpy import inf
-from spyro.mpi.spyro_mpi import SpyroEnsemble
+from os import getcwd
+from sympy import divisors
+
 from .abc import AbsorbingBC
 from .nrbc import NRBC
+from ..mpi.spyro_mpi import SpyroEnsemble
+from ..tools.error_measure import MeasureError
+
 from .lay_len import calc_size_lay
 from ..plots.plots_habc import plot_function_layer_size
 from ..tools.abc_set_path_cases import formatting_abc_layer_type, path_to_save_abc_case
 from ..utils.error_management import validate_enum, validate_numeric, validate_parameter
+from ..utils.error_management import (
+    validate_enum,
+    validate_data_structure,
+    validate_numeric,
+    validate_parameter,
+    validate_string,
+)
 from ..utils.freq_tools import freq_response
 from ..utils.typing import (
     BoundaryConditionsType,
@@ -74,8 +86,8 @@ class ABCLayer(AbsorbingBC):
         An object representing the geometry of the absorbing layer.
         Options: `rec_lay.RectangLayer` for rectangular layers or `hyp_lay.HyperLayer`
         for hypershape layers.
-    lmin : `float`
-        Minimum mesh size.
+    lmin : `float` or `None`
+        Minimum mesh size, set by `layer_size_criterion`. `None` until then.
     lref : `float`
         Reference length for the size of the absorbing layer.
     nrbc : `nrbc.NRBC` or `None`
@@ -205,6 +217,13 @@ class ABCLayer(AbsorbingBC):
                 include_lower_bound=True,
             )
 
+        # Properties of the critical boundary points, set by the Eikonal analysis
+        # (critical_boundary_points). None if the analysis was not performed
+        self.eik_bnd = None
+
+        # Minimum mesh size, set by layer_size_criterion. None until then
+        self.lmin = None
+
         # Define the shape of the absorbing layer.
         self.layer_geometry = self._define_layer_shape()
 
@@ -222,9 +241,13 @@ class ABCLayer(AbsorbingBC):
             output_folder=output_folder,
         )
 
-        # Initializing the error measure class
         self.initialize_paths_for_error(
             output_folder=self.path_save, output_case=self.path_case_absl
+        )
+
+        # Initializing the error measure class
+        self.measure_error = MeasureError.__init__(
+            self, output_folder=self.path_save, output_case=self.path_case_abc
         )
 
     def _define_layer_shape(self):
@@ -262,6 +285,115 @@ class ABCLayer(AbsorbingBC):
                 dimension=self.dimension,
             )
             return Hypershape_layer
+
+    def formatting_abc_layer_type(self, str_to_format, for_prints=True):
+        """Format a string for the ABC layer type.
+
+        The formatted string can be used for printing on screen or to generate paths for
+        output files. The `for_prints` parameter determines whether the formatted string
+        is intended for printing or for labeling purposes.
+
+        Parameters
+        ----------
+        str_to_format : `str`
+            The string to format.
+        for_prints : `bool`, optional
+            Flag to indicate whether the formatted string is for
+            printing (`True`) or for labeling (`False`). Default is `True`.
+
+        Returns
+        -------
+        formatted_str : `str`
+            The formatted string for the ABC layer type.
+        """
+
+        # Layer type
+        if self.abc_boundary_layer_type == AbsorbingBCsType.HYBRID:
+            abc_layer_str = "Absorbing" if for_prints else "habc"
+        elif self.abc_boundary_layer_type == AbsorbingBCsType.PML:
+            abc_layer_str = "PML" if for_prints else "pml"
+
+        formatted_str = str_to_format.format(abc_layer_str)
+
+        return formatted_str
+
+    def identify_abc_layer_case(self):
+        """Generate an identifier for the current layer geometry of the ABC.
+
+        The identifier includes the layer shape ("REC" for rectangular layers or "HN"
+        followed by the degree for hypershape layers) and the reference frequency for
+        sizing the absorbing layer ('SOU': source frequency or 'BND': boundary frequency).
+        Examples: "REC_SOU", "REC_BND", "HN2.4_SOU" or "HN2.4_BND".
+
+        Parameters
+        ----------
+        None
+
+        Returns
+        -------
+        case_abc : `str`
+            Label for the output files that includes the layer shape and degree for
+            hypershape layers ("REC", "HNX.Y" with X.Y as the hypershape degree with one
+            decimal place precision) and the reference frequency ('SOU' or 'BND').
+            Examples: "REC_SOU", "REC_BND", "HN2.4_SOU" or "HN2.4_BND".
+        """
+
+        # Labeling for the layer shape
+        if self.abc_boundary_layer_shape == LayerShapeType.RECTANGULAR:
+            case_abc = "REC"
+
+        elif self.abc_boundary_layer_shape == LayerShapeType.HYPERSHAPE:
+            case_abc = "HN" + f"{self.abc_deg_layer:.1f}"
+
+        # Labeling for the reference frequency for the absorbing layer
+        if self.abc_reference_freq == LayerSizeRefFrequency.SOURCE:
+            case_abc += "_SOU"
+        elif self.abc_reference_freq == LayerSizeRefFrequency.BOUNDARY:
+            case_abc += "_BND"
+
+        # Printing layer info on screen
+        layer_str = (
+            self.formatting_abc_layer_type("\n{} Layer Shape: ")
+            + f"{self.abc_boundary_layer_shape.value.capitalize()}"
+            + (
+                f" - Degree: {self.abc_deg_layer}"
+                if self.abc_boundary_layer_shape == LayerShapeType.HYPERSHAPE
+                else ""
+            )
+        )
+        SpyroEnsemble.print(layer_str)
+
+        return case_abc
+
+    def path_to_save_abc_layer_case(self, output_folder=None):
+        """Create the path to save data for the current case study of the ABC scheme.
+
+        Parameters
+        ----------
+        output_folder : `str`, optional
+            The folder where output data will be saved. Default is `None`.
+
+        Returns
+        -------
+        None
+        """
+
+        # Validate the output folder parameter
+        validate_string("output_folder", output_folder)
+
+        # Identify the case of the ABC scheme for output labeling
+        self.case_abc = self.identify_abc_layer_case()
+
+        # Path to save data
+        if output_folder is None:
+            path_save = getcwd() + "/output/"
+        else:
+            path_save = getcwd() + "/" + output_folder + "/"
+
+        path_case_abc = path_save + self.case_abc + "/"
+
+        self.path_save = path_save
+        self.path_case_abc = path_case_abc
 
     def det_reference_freq(self, fpad=4):
         """Determine the reference frequency for a new layer size.
@@ -323,13 +455,27 @@ class ABCLayer(AbsorbingBC):
         Returns
         -------
         None
+
+        Raises
+        ------
+        TypeError
+            If the Eikonal analysis (`critical_boundary_points`) was not performed.
+        ValueError
+            If ``lmin`` is not positive.
         """
+
+        # Checking the Eikonal analysis, which gives the critical boundary points
+        validate_data_structure(
+            "eik_bnd", self.eik_bnd, "list", expected_type_element="list"
+        )
 
         # Determining the reference frequency
         self.det_reference_freq(fpad=fpad)
 
         # Minimum mesh size
-        self.lmin = lmin
+        self.lmin = validate_numeric(
+            "lmin", lmin, float_num=True, integer_num=True, lower_bound=0.0
+        )
 
         # Inverse of the minimum Eikonal
         z_par = self.eik_bnd[0][3]
@@ -455,272 +601,3 @@ class ABCLayer(AbsorbingBC):
             )
         else:
             SpyroEnsemble.print("\nNot Non-Reflecting Boundary Conditions Prescribed")
-
-    def check_timestep_abc(
-        self, wave, max_divisor_tf=1, set_max_dt=True, method="ANALYTICAL", mag_add=3
-    ):
-        """Check if the timestep size is appropriate for the transient response.
-
-        Parameters
-        ----------
-        wave : `acoustic_wave.AcousticWave`
-            An instance of the :class:`~spyro.solvers.acoustic_wave.AcousticWave`.
-        max_divisor_tf : `int`, optional
-            Index to select the maximum divisor of the final time, converted to an
-            integer according to the order of magnitude of the timestep size. The
-            timestep size is set to the divisor, given by the index in descending
-            order, less than or equal to the user's timestep size. If the value is 1,
-            the timestep size is set as the maximum divisor. Default is 1.
-        set_max_dt : `bool`, optional
-            If `True`, set the timestep size to the selected divisor. Default is `True`.
-        method : `str`, optional
-            Method to use for solving the eigenvalue problem. Default is 'ANALYTICAL'
-            method that estimates the maximum eigenvalue using the Gershgorin Circle
-            Theorem. Opts: 'ANALYTICAL', 'ARNOLDI', 'LANCZOS' or 'LOBPCG'.
-        mag_add : `int`, optional
-            Additional magnitude order to adjust the rounding of the timestep.
-
-        Returns
-        -------
-        None
-        """
-
-        # Cheking input parameters
-        validate_numeric(
-            "max_divisor_tf",
-            max_divisor_tf,
-            float_num=False,
-            integer_num=True,
-            lower_bound=0.0,
-        )
-        validate_numeric(
-            "mag_add",
-            mag_add,
-            float_num=False,
-            integer_num=True,
-            lower_bound=0.0,
-            include_lower_bound=True,
-        )
-
-        SpyroEnsemble.print("\nChecking Timestep Size")
-
-        # User timestep
-        usr_dt = wave.dt
-        SpyroEnsemble.print(f"Current Nyquist Frequency: {self.freq_Nyquist:.5f} Hz")
-        SpyroEnsemble.print(f"Current Timestep Size: {1e3 * usr_dt:.{mag_add}f} ms")
-
-        # Maximum timestep size
-        dt_sol = Modal_Solver(self.dimension, method=method, calc_max_dt=True)
-        max_dt = dt_sol.estimate_timestep(
-            wave.c,
-            wave.function_space,
-            wave.final_time,
-            shift=1e-8,
-            quad_rule=wave.quadrature_rule,
-            fraction=1.0,
-        )
-
-        # Rounding power
-        pot = int(abs(ceil(log10(max_dt))) + mag_add)
-
-        # Maximum timestep size according to divisors of the final time
-        val_int_tf = int(10**pot * wave.final_time)
-        val_int_dt = int(10**pot * max_dt)
-        max_div = [d for d in divisors(val_int_tf) if d < val_int_dt]
-        n_div = len(max_div)
-        index_div = min(max_divisor_tf, n_div)
-        max_dt = round(10 ** (-pot) * max_div[-index_div], pot)
-
-        # Set the timestep size
-        dt = max_dt if set_max_dt else min(usr_dt, max_dt)
-        wave.dt = dt
-        dt_ms = 1e3 * wave.dt
-        if set_max_dt:
-            case_div = f"{min(max_divisor_tf, n_div)} of {n_div}"
-            str_dt = f"Selected Timestep Size ({case_div}): {dt_ms:.{mag_add}f} ms"
-        else:
-            str_dt = f"Selected Timestep Size: {dt_ms:.{mag_add}f} ms"
-
-        SpyroEnsemble.print(str_dt)
-
-        # Updating Nyquist frequency
-        self.freq_Nyquist = 1.0 / (2.0 * wave.dt)
-        SpyroEnsemble.print(f"New Nyquist Frequency: {self.freq_Nyquist:.5f} Hz")
-
-    def layer_infinite_model(self, lmin, c_bnd_max, final_time, source_locations=None):
-        """Determine the domain extension size for the infinite domain model.
-
-        Parameters
-        ----------
-        lmin : `float`
-            Minimum mesh size.
-        c_bnd_max : `float`
-            Maximum velocity value on the boundary of the original domain.
-        final_time : `float`
-            Final time of the simulation.
-        source_locations: `list`, optional
-            List of source locations.
-
-        Returns
-        -------
-        infinite_pad_len : `float`
-            Size of the domain extension for the infinite domain model.
-        """
-
-        # Cheking input parameters
-        validate_numeric(
-            "lmin", lmin, float_num=True, integer_num=True, lower_bound=0.0
-        )
-        validate_numeric(
-            "c_bnd_max", c_bnd_max, float_num=True, integer_num=True, lower_bound=0.0
-        )
-        validate_numeric(
-            "final_time", final_time, float_num=True, integer_num=True, lower_bound=0.0
-        )
-        validate_data_structure(
-            "source_locations",
-            source_locations,
-            "list",
-            expected_type_element="tuple",
-            accept_parameter_as_none=True,
-        )
-
-        # Size of the domain extension
-        add_dom = c_bnd_max * final_time / 2.0
-
-        str_pad = "Infinite Domain Extension Based on "
-
-        # Distance already travelled by the wave
-        if hasattr(self, "eik_bnd"):
-            str_pad += "Minimun Eikonal at Critical Boundary Points"
-
-            # If Eikonal analysis was performed (see `critical_boundary_points` method)
-            # Structure eikmin: [pnt_crit, c_bnd, eikmin, z_par, lref, sou_crit]
-            eikmin = self.eik_bnd[0][2]
-
-            # Minimum distance to the nearest boundary
-            dist_to_bnd = c_bnd_max * eikmin / 2.0
-        else:
-            str_pad += "Minimum Distance Source-Boundary"
-
-            # If Eikonal analysis was not performed
-            source_loc = array(source_locations)
-
-            # Original  domain dimensions
-            length_z, length_x = self.domain_dim[:2]
-
-            # Candidate to minimum distance to the boundaries
-            delta_z = abs(source_loc[:, 0] - length_z)
-            delta_x = minimum(abs(source_loc[:, 1]), abs(source_loc[:, 1] - length_x))
-            cand_dist = (delta_z, delta_x)
-
-            if self.dimension == 3:  # 3D
-                length_y = self.domain_dim[2]
-                delta_y = minimum(
-                    abs(source_loc[:, 2]), abs(source_loc[:, 2] - length_y)
-                )
-                cand_dist += (delta_y,)
-
-            # Minimum distance to the nearest boundary
-            dist_to_bnd = float(min(cand_dist))
-
-        SpyroEnsemble.print(str_pad)
-
-        # Subtracting the distance already travelled by the wave
-        add_dom -= dist_to_bnd
-
-        # Pad length for the infinite domain extension
-        infinite_pad_len = lmin * ceil(add_dom / lmin)
-
-        return infinite_pad_len
-
-    def geometry_infinite_model(self, wave):
-        """Determine the geometry for the infinite domain model.
-
-        Parameters
-        ----------
-        wave : `acoustic_wave.AcousticWave`
-            An instance of the :class:`~spyro.solvers.acoustic_wave.AcousticWave`.
-
-        Returns
-        -------
-        None
-        """
-
-        lmin = wave.mesh_parameters.lmin if not hasattr(self, "lmin") else self.lmin
-        c_bnd_max = wave.c_bnd_max
-        final_time = wave.final_time
-        source_locations = wave.source_locations
-
-        # Size of the domain extension
-        self.abc_pad_length = self.layer_infinite_model(
-            lmin, c_bnd_max, final_time, source_locations=source_locations
-        )
-        SpyroEnsemble.print(
-            f"Infinite Domain Extension (km): {self.abc_pad_length:.4f}"
-        )
-
-        # New dimensions
-        self.abc_new_geometry()
-
-    def infinite_model(
-        self, wave, check_dt=False, max_divisor_tf=1, method="ANALYTICAL", mag_add=3
-    ):
-        """Create a reference model for the ABC scheme for comparative purposes.
-
-        Parameters
-        ----------
-        wave : `acoustic_wave.AcousticWave`
-            An instance of the :class:`~spyro.solvers.acoustic_wave.AcousticWave`.
-        check_dt : `bool`, optional
-            If `True`, check if the timestep size is appropriate for the transient
-            response. Default is `False`.
-        max_divisor_tf : `int`, optional
-            Index to select the maximum divisor of the final time, converted to an
-            integer according to the order of magnitude of the timestep size. The
-            timestep size is set to the divisor, given by the index in descending
-            order, less than or equal to the user's timestep size. If the value is 1,
-            the timestep size is set as the maximum divisor. Default is 1.
-        method : `str`, optional
-            Method to use for solving the eigenvalue problem. Default is 'ANALYTICAL'
-            method that estimates the maximum eigenvalue using the Gershgorin Circle
-            Theorem. Opts: 'ANALYTICAL', 'ARNOLDI', 'LANCZOS' or 'LOBPCG'.
-        mag_add : `int`, optional
-            Additional magnitude order to adjust the rounding of the timestep.
-
-        Returns
-        -------
-        None
-        """
-
-        # Check the timestep size
-        if check_dt:
-            self.check_timestep_abc(
-                wave, max_divisor_tf=max_divisor_tf, method=method, mag_add=mag_add
-            )
-
-        SpyroEnsemble.print("\nBuilding Infinite Domain Model")
-
-        # Defining geometry for infinite domain
-        self.geometry_infinite_model(wave)
-
-        # Creating mesh for infinite domain
-        self.create_mesh_with_layer(wave, inf_model=True)
-
-        # Updating velocity model
-        self.velocity_abc(wave, inf_model=True)
-
-        SpyroEnsemble.print("\nSolving Infinite Model")
-
-        # Solving the forward problem
-        wave.forward_solve()
-
-        # Saving reference signal
-        output_file = self.abc_boundary_layer_type.value + "_ref"
-        self.save_reference_signal(
-            wave.receiver_locations,
-            wave.forward_solution_receivers,
-            wave.number_of_receivers,
-            self.freq_Nyquist,
-            output_file_prefix=output_file,
-        )

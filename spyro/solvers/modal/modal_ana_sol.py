@@ -1,5 +1,6 @@
 from firedrake import (
     assemble,
+    Constant,
     ConvergenceError,
     dx as fire_dx,
     Function,
@@ -7,6 +8,7 @@ from firedrake import (
     inner,
     LinearVariationalProblem,
     LinearVariationalSolver,
+    VectorSpaceBasis,
 )
 from numpy import (
     arange,
@@ -33,8 +35,9 @@ from scipy.special import (
 )
 from scipy.stats import norm as sn
 from sys import float_info
+from ...domains.space import create_function_space
+from ...io.basicio import parallel_print as pprint
 from .modal_forms_and_matrices import acoustic_weak_forms_c_in_stiffness
-from ...spyro.mpi.spyro_mpi import SpyroEnsemble
 from ...utils.error_management import (
     validate_data_structure,
     validate_firedrake_parameter,
@@ -42,6 +45,7 @@ from ...utils.error_management import (
     validate_parameter,
 )
 from ...utils.stats_tools import coeff_of_determination
+from ...utils.utils import global_max, global_min
 
 
 # Work from Ruben Andres Salas, Andre Luis Ferreira da Silva,
@@ -647,14 +651,77 @@ class Modal_Analytical_Solver:
         type_homog : `str`, optional
             Type of homogenization: "energy" or "volume". Default is "energy"
         static_load_for_ceq : `Firedrake.Function`, optional
-            Static load for the energy-equivalent homogenization.
-            Only used if 'type_homog' is "energy". Default is `None`, in which
-            a small constant load is applied over the entire domain.
+            Static load for the energy-equivalent homogenization. Required if
+            'type_homog' is "energy", where its mean is removed (see Notes),
+            and ignored otherwise. Default is `None`.
 
         Returns
         -------
         c_eq : `float`
             Equivalent homogeneous velocity.
+
+        Raises
+        ------
+        ValueError
+            If 'type_homog' is "energy" and 'static_load_for_ceq' is `None`.
+            A constant load has no zero-mean part, so it cannot define the
+            static problem.
+
+        Notes
+        -----
+        A constant velocity is returned as it is, without solving anything:
+        both homogenizations are weighted averages of ``c``, so they give
+        ``c_eq = c`` exactly.
+
+        The energy-equivalent velocity is
+        ``c_eq**2 = int(c**2 |grad(u)|**2) / int(|grad(u)|**2)``, where ``u``
+        is the static response to the load ``q``: find ``u`` such that
+        ``int(c**2 inner(grad(u), grad(v))) = int(q v)`` for every ``v``,
+        with Neumann conditions on the whole boundary.
+
+        The static response is computed with continuous linear elements on
+        the mesh of ``V``, not with ``V`` itself. ``c_eq`` only needs the
+        distribution of the strain energy, which weights ``c``, and not the
+        accuracy of the high-order modal space. The velocity and the load
+        enter the forms as coefficients in their own spaces, so the load is
+        not interpolated. With linear elements the solve is a small fraction
+        of the cost of a modal solver: for the 3D tetrahedral heterogeneous
+        rectangular model of test_modal_solvers.py, the static problem has
+        3072 unknowns instead of 192964 and the analytical frequency takes
+        0.14 s instead of 9.5 s. ``c_eq`` changes with the space (by up to
+        11 % in that test), and the 'fitting_c' parameters of the regression
+        must be calibrated for it.
+
+        That problem only has a solution if the load has zero mean. Taking
+        ``v = 1``, the left-hand side vanishes for every ``u``, so a solution
+        requires ``int(q) = 0``. Physically, a body free on its whole boundary
+        is in static equilibrium only if the net load on it is zero. The
+        dummy load of the source is concentrated around the source and its
+        amplitudes sum to one, so ``int(q) > 0`` and the original problem has
+        no solution. An iterative solver then stops at a field that depends
+        on the solver, the preconditioner and the installation. With
+        Firedrake 2025.4.1, GMRES with BoomerAMG stopped after one iteration
+        with a residual of 6 % to 600 % of the load, and the analytical
+        frequency differed by up to 6 % between Firedrake versions.
+
+        The mean ``q_mean = int(q) / |Omega|`` is therefore subtracted, which
+        adds a uniform body force that balances the load. The discrete load
+        then also sums to zero, because the basis functions are a partition
+        of unity. The solution is unique up to a constant, which is removed
+        through the null space of constants and does not change c_eq, since
+        only ``grad(u)`` enters it. The operator is symmetric, so the same
+        basis is passed as the transpose null space, which removes the
+        round-off left in the load. The solve then converges to the same
+        c_eq with very different solvers, GMRES with BoomerAMG and CG with
+        Jacobi, to four digits. With the zero-mean load (and the space of
+        the modal problem, before linear elements were used), the 2D
+        analytical frequencies of test_modal_solvers.py became identical with
+        Firedrake 2025.4.1 and 2026.10.0.
+
+        Projecting the load only onto the transpose null space would also make
+        the problem solvable, but it subtracts equal nodal forces, which
+        depend on how the nodes are distributed over the mesh. The uniform
+        body force does not depend on the mesh.
         """
 
         # Check input arguments
@@ -674,22 +741,47 @@ class Modal_Analytical_Solver:
         # Integration measure
         dx = fire_dx(**quad_rule) if quad_rule else fire_dx(**{"degree": 0})
 
-        # State variable
-        u = Function(V)
+        if type_homog == "energy" and static_load_for_ceq is None:
+            raise ValueError(
+                "'static_load_for_ceq' is required for the energy-equivalent "
+                "homogenization: a constant load has no zero-mean part."
+            )
+
+        # A constant velocity is its own equivalent velocity for either
+        # homogenization, so no static problem is solved
+        c_min, c_max = global_min(c), global_max(c)
+        if c_max - c_min <= 1e-12 * c_max:
+            return c_max
 
         if type_homog == "energy":
             # Equivalent velocity by energy-equivalent homogenization
 
+            # Zero-mean load: the static problem with Neumann conditions on
+            # the whole boundary only has a solution for a load with zero mean
+            dx_load = fire_dx(**quad_rule) if quad_rule else fire_dx
+            volume = assemble(Constant(1.0) * dx_load(domain=V.mesh()))
+            load_mean = assemble(static_load_for_ceq * dx_load) / volume
+            zero_mean_load = static_load_for_ceq - Constant(load_mean)
+
+            # The static response is computed with linear elements on the mesh
+            # of V, much cheaper than V itself; the load and the velocity enter
+            # the forms as coefficients in their own spaces
+            u = Function(create_function_space(V.mesh(), "CG", 1))
+
             # Weak forms
             a, L = acoustic_weak_forms_c_in_stiffness(
                 c,
-                V,
+                u.function_space(),
                 quad_rule=quad_rule,
                 source=True,
-                user_load=static_load_for_ceq,
+                user_load=zero_mean_load,
             )
 
-            # Solve static load problem for the energy-equivalent homogenization
+            # Solve static load problem for the energy-equivalent homogenization.
+            # The constants are the null space of the operator, and also of its
+            # transpose, since the operator is symmetric
+            nullspace = VectorSpaceBasis(constant=True, comm=V.mesh().comm)
+            nullspace.orthonormalize()
             lin_var = LinearVariationalProblem(a, L, u, constant_jacobian=True)
             solver_param = {
                 "ksp_type": "gmres",
@@ -699,7 +791,13 @@ class Modal_Analytical_Solver:
                 "ksp_atol": 1e-12,
                 "ksp_gmres_restart": 100,
             }
-            LinearVariationalSolver(lin_var, solver_parameters=solver_param).solve()
+
+            LinearVariationalSolver(
+                lin_var,
+                nullspace=nullspace,
+                transpose_nullspace=nullspace,
+                solver_parameters=solver_param,
+            ).solve()
 
             # Compute the energy
             bilinear_term = 0.5 * inner(grad(u), grad(u))
@@ -712,6 +810,7 @@ class Modal_Analytical_Solver:
             # Equivalent velocity by volume-average homogenization
 
             # Compute the volume
+            u = Function(V)
             u.assign(1.0)
             volume = assemble(u * dx)
 
