@@ -33,6 +33,7 @@ from pathlib import Path
 import shutil
 import tempfile
 from typing import Protocol
+import weakref
 
 import numpy as np
 from checkpoint_schedules import (
@@ -207,6 +208,10 @@ class CheckpointManager:
         self.schedule = schedule
         self.scratch = scratch
         self.directory: Path | None = None
+        # Removes the directory if the manager is dropped, or the process
+        # ends, before close(): after an evaluation not followed by its
+        # derivative, for instance.
+        self._remove_directory: weakref.finalize | None = None
         self.ram: dict[int, SavedStep] = {}
         self.work: dict[int, SavedStep] = {}
         self.disk: set[int] = set()
@@ -298,6 +303,9 @@ class CheckpointManager:
             if self.directory is None:
                 self.directory = Path(
                     tempfile.mkdtemp(prefix="spyro-checkpoints-", dir=self.scratch)
+                )
+                self._remove_directory = weakref.finalize(
+                    self, shutil.rmtree, self.directory, ignore_errors=True
                 )
             arrays = {
                 f"s{i}_{j}": a
@@ -615,6 +623,8 @@ class CheckpointManager:
         self.callback = None
         self._last_current = None
         if self.directory is not None:
+            self._remove_directory.detach()
+            self._remove_directory = None
             shutil.rmtree(self.directory, ignore_errors=False)
             self.directory = None
         self.closed = True
