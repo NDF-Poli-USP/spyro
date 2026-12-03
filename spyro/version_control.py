@@ -37,3 +37,26 @@ def is_firedrake_pyop3() -> bool:
         True when the ``pyop3`` package is importable.
     """
     return find_spec("pyop3") is not None
+
+
+@cache
+def is_fuse_available() -> bool:
+    """Check whether the FUSE finite element package is installed.
+
+    Importable ``fuse`` alone does not guarantee that Firedrake can use FUSE
+    elements; that also requires the FUSE-enabled FInAT and Firedrake
+    branches (see ``docker/Dockerfile.fuse``).
+
+    Returns
+    -------
+    bool
+        True when the ``fuse`` package and ``finat.ufl.FuseElement`` are
+        importable.
+    """
+    if find_spec("fuse") is None:
+        return False
+    try:
+        from finat.ufl import FuseElement  # noqa: F401
+    except ImportError:
+        return False
+    return True

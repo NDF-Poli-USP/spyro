@@ -1,0 +1,103 @@
+# syntax=docker/dockerfile:1
+# Development image with FUSE (https://github.com/firedrakeproject/fuse).
+#
+# Base image: the Firedrake `indiamai/fuse` branch pins PETSc v3.25
+# (SUPPORTED_PETSC_VERSION in scripts/firedrake-configure). The 2026.4.x
+# release images ship PETSc v3.25.x, while `latest` (2026.10.x) and `dev-main`
+# ship PETSc v3.26, so a 2026.4.x image is used.
+ARG BASE_IMAGE=firedrakeproject/firedrake-vanilla-default:2026.4.3
+FROM ${BASE_IMAGE} AS spyro_fuse_base
+
+ARG FIREDRAKE_REF=indiamai/fuse
+ARG FIAT_REF=indiamai/fuse
+ARG FUSE_REF=main
+
+USER root
+# The base image already sets these; repeated so this file does not depend on it.
+ENV OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    PIP_BREAK_SYSTEM_PACKAGES=1
+
+# 1. Switch the image's editable Firedrake checkout to the FUSE branch.
+RUN git config --global --add safe.directory /opt/firedrake \
+    && cd /opt/firedrake \
+    && git fetch origin "${FIREDRAKE_REF}" \
+    && git checkout --detach FETCH_HEAD
+
+# 2. Reinstall Firedrake from the branch.
+#    - The release image's editable install predates the `pyop3` package and
+#      pins release versions of UFL, FIAT and petsctools; the branch needs
+#      ufl@main, petsctools@main and FIAT@indiamai/fuse.
+#    - The bundled FIAT/FInAT is removed first so it cannot shadow the branch.
+#    - --no-build-isolation builds against the image's PETSc and petsc4py
+#      instead of fetching a newer petsc4py from PyPI.
+RUN pip uninstall -y firedrake-fiat || true \
+    && pip install -r /opt/firedrake/requirements-build.txt \
+    && pip install --verbose --no-build-isolation --no-binary h5py \
+        --editable '/opt/firedrake[docker]' \
+    && firedrake-clean
+
+# 3. Pin FIAT to FIAT_REF (the step above installs the branch head) and
+#    install FUSE.
+RUN pip install --force-reinstall --no-deps \
+        "git+https://github.com/firedrakeproject/fiat.git@${FIAT_REF}" \
+    && pip install \
+        "fuse-element @ git+https://github.com/firedrakeproject/fuse.git@${FUSE_REF}"
+
+# 4. Fail the build unless a FUSE element assembles on a FUSE-backend mesh.
+#    The element is FUSE's own tetrahedral CG3 documentation example.
+RUN python3 <<'EOF'
+import FIAT, finat, firedrake, fuse, pyop3
+from finat.ufl import CellBackend, FuseElement
+from firedrake import (
+    Function, FunctionSpace, SpatialCoordinate, UnitCubeMesh, assemble, dx,
+)
+from fuse import (
+    DOF, DeltaPairing, DOFGenerator, ElementTriple, P0, P1, P3, PointKernel,
+    S1, S2, Z4, immerse, make_tetrahedron, tet_edges, tet_faces,
+)
+
+for module in (firedrake, pyop3, FIAT, finat, fuse):
+    print(f"{module.__name__:10s} {module.__file__}")
+
+tetra = make_tetrahedron()
+vert, edge, face = tetra.vertices()[0], tetra.edges()[0], tetra.d_entities(2)[0]
+dg0 = ElementTriple(vert, (P0, "C0"),
+                    DOFGenerator([DOF(DeltaPairing(), PointKernel(()))], S1))
+dg1_int = ElementTriple(edge, (P1, "C0"),
+                        DOFGenerator([DOF(DeltaPairing(), PointKernel((-1/3,)))], S2))
+dg0_face = ElementTriple(face, (P0, "C0"),
+                         DOFGenerator([DOF(DeltaPairing(), PointKernel((0, 0)))], S1))
+cg3 = ElementTriple(tetra, (P3, "C0"), [
+    DOFGenerator([immerse(tetra, dg0)], Z4),
+    DOFGenerator([immerse(tetra, dg1_int)], tet_edges),
+    DOFGenerator([immerse(tetra, dg0_face)], tet_faces),
+])
+
+mesh = UnitCubeMesh(2, 2, 2, cell_backend=CellBackend.FUSE)
+V = FunctionSpace(mesh, cg3.to_ufl())
+V_ref = FunctionSpace(mesh, "CG", 3)
+assert V.dim() == V_ref.dim(), (V.dim(), V_ref.dim())
+# A cubic is reproduced exactly by CG3: its integral over the unit cube is
+# 1/4 + 1/4 = 1/2.
+x = SpatialCoordinate(mesh)
+f = Function(V).interpolate(x[0]**3 + x[1] * x[2])
+integral = assemble(f * dx)
+assert abs(integral - 0.5) < 1e-12, integral
+print("FUSE CG3 on a FUSE mesh: dim", V.dim(), "integral", integral)
+EOF
+
+# 5. spyro dependencies (same set as docker/Dockerfile).
+RUN apt-get update \
+    && apt-get -y install gmsh patchelf libgmp3-dev libmpfr-dev libcgal-dev python3-tk \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir segyio meshio pyamg memory_profiler
+RUN pip install --no-dependencies --no-cache-dir \
+        git+https://github.com/NDF-Poli-USP/SeismicMesh.git
+RUN pip install --no-cache-dir \
+        "pakmsh[examples] @ git+https://github.com/NDF-Poli-USP/PakMsh.git"
+
+# Same stage name as docker/Dockerfile, so the devcontainer can target it.
+FROM spyro_fuse_base AS spyro_development
+
+WORKDIR /workspace

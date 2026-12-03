@@ -1,14 +1,16 @@
 {
-    "name": "spyro_dev",
+    "name": "spyro_dev_fuse",
     "build": {
-      "dockerfile": "../docker/Dockerfile",
+      // FUSE-enabled stack (Firedrake/FIAT indiamai/fuse branches + FUSE).
+      // See docker/README.md and FUSE_ML3N32_PLAN.md, Step 0.
+      "dockerfile": "../docker/Dockerfile.fuse",
       "target": "spyro_development" // Specify the target stage
-    },
-    "settings": {
-      "terminal.integrated.shell.linux": "/bin/bash"
     },
     "customizations": {
       "vscode": {
+        "settings": {
+          "terminal.integrated.defaultProfile.linux": "bash"
+        },
         "extensions": [
           "ms-python.python",
           "github.vscode-pull-request-github",
@@ -17,7 +19,6 @@
         ]
       }
     },
-    "postCreateCommand": "python3 -m pip install -e '.[dev]'",
+    "postCreateCommand": "python3 -m pip install -e '.[dev]' && python3 -c 'from finat.ufl import FuseElement, CellBackend; import fuse, pyop3'",
     "remoteUser": "root"
   }
-  
