@@ -1,9 +1,9 @@
 import numpy as np
 import time as timinglib
 import copy
-from .input_models import create_initial_model_for_meshing_parameter
+from ..input_models import create_initial_model_for_meshing_parameter
 import spyro
-from ..utils.error_management import validate_data_structure
+from ...utils.error_management import validate_data_structure
 
 
 class Meshing_parameter_calculator:
