@@ -867,6 +867,139 @@ def test_elastic_mesh_adaptive_fwi(tmp_path) -> None:
     assert saved_iterations(tmp_path)[0] == 0
 
 
+def elastic_inversion(
+    tmp_path: os.PathLike, stages: list, controls: tuple = ("s_wave_velocity",)
+) -> MeshAdaptiveFWI:
+    """Return a small elastic inversion of the two-layer model.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Output directory, also of the mesh of the data.
+    stages : list of Stage
+        Stages of the inversion.
+    controls : tuple of str, optional
+        The elastic parameters inverted on the grid; the others are fixed at
+        their true values.
+
+    Returns
+    -------
+    MeshAdaptiveFWI
+        The inversion, not run.
+    """
+    data = elastic_dictionary(final_time=0.4)
+    true = elastic_material()
+    observed = synthesize(data, true, cpw_mesh(tmp_path / "observed.msh", 5.0))
+    grid = ParameterGrid(DOMAIN, 0.05)
+    Z, _ = grid_positions(grid)
+    start = {
+        "p_wave_velocity": np.where(Z > INTERFACE, 1.6, 2.2),
+        "s_wave_velocity": np.where(Z > INTERFACE, 0.75, 1.1),
+    }
+    bounds = {"p_wave_velocity": (1.3, 3.0), "s_wave_velocity": (0.6, 1.5)}
+    return MeshAdaptiveFWI(
+        data,
+        DOMAIN,
+        grid,
+        {name: start[name] for name in controls},
+        observed,
+        stages,
+        MeshPolicy(noise_level=1e-4, audit_every=1, max_dofs=8000),
+        bounds={name: bounds[name] for name in controls},
+        output_dir=tmp_path,
+        material={name: f for name, f in true.items() if name not in controls},
+    )
+
+
+@pytest.mark.parametrize("moves", [(), ("density",), ("p_wave_velocity",)])
+def test_stage_controls_must_be_controls(tmp_path, moves: tuple) -> None:
+    """A stage that moves nothing, or a parameter that is not a control, fails.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Output directory.
+    moves : tuple of str
+        What the stage moves; only ``s_wave_velocity`` is a control here.
+    """
+    with pytest.raises(ValueError, match="A stage moves"):
+        elastic_inversion(tmp_path, [Stage(1), Stage(1, controls=moves)])
+
+
+def test_held_control_is_out_of_the_projected_gradient(tmp_path) -> None:
+    """The gradient criterion only sees the controls of the current stage.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Output directory.
+    """
+    both = ("s_wave_velocity", "p_wave_velocity")
+    fwi = elastic_inversion(
+        tmp_path,
+        [
+            Stage(1, controls=("s_wave_velocity",)),
+            Stage(1, controls=("p_wave_velocity",)),
+        ],
+        controls=both,
+    )
+    # Before any stage, every control moves.
+    assert fwi._moving == frozenset(both)
+    gradient = np.ones(fwi.grid.shape)
+    fwi._moving = frozenset({"s_wave_velocity"})
+    assert not fwi._free("p_wave_velocity", gradient).any()
+    assert fwi._free("s_wave_velocity", gradient).any()
+    norm = fwi._grid_norm(
+        {"s_wave_velocity": gradient, "p_wave_velocity": 10.0 * gradient},
+        {name: fwi._free(name, gradient) for name in both},
+    )
+    alone = fwi._grid_norm(
+        {"s_wave_velocity": gradient},
+        {"s_wave_velocity": fwi._free("s_wave_velocity", gradient)},
+    )
+    assert norm == pytest.approx(alone)
+
+
+@heavy
+def test_elastic_stages_alternate_the_controls(tmp_path) -> None:
+    """Stages of v_s and of v_p move one control each and hold the other.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Output directory.
+    """
+    both = ("s_wave_velocity", "p_wave_velocity")
+    fwi = elastic_inversion(
+        tmp_path,
+        [
+            Stage(2, controls=("s_wave_velocity",)),
+            Stage(2, controls=("p_wave_velocity",)),
+        ],
+        controls=both,
+    )
+    start = {name: values.copy() for name, values in fwi.model.items()}
+    report = fwi.run()
+    starts = [e for e in report["events"] if e["event"] == "stage_start"]
+    assert [e["controls"] for e in starts] == [
+        ["s_wave_velocity"],
+        ["p_wave_velocity"],
+    ]
+    first = np.load(tmp_path / "model_stage0.npz")
+    second = np.load(tmp_path / "model_stage1.npz")
+    # TAO holds the other control at its bounds: equal up to the round-off of
+    # the change to the lumped L2 variables.
+    np.testing.assert_allclose(
+        first["p_wave_velocity"], start["p_wave_velocity"], rtol=1e-12, atol=0.0
+    )
+    np.testing.assert_allclose(
+        second["s_wave_velocity"], first["s_wave_velocity"], rtol=1e-12, atol=0.0
+    )
+    assert not np.allclose(first["s_wave_velocity"], start["s_wave_velocity"])
+    assert not np.allclose(second["p_wave_velocity"], first["p_wave_velocity"])
+    assert report["history"] and all(np.isfinite(e["J"]) for e in report["history"])
+
+
 def test_audit_ratios() -> None:
     """The ratios of an audit and the decision between time and space."""
     audit = Audit(

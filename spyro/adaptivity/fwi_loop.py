@@ -164,10 +164,17 @@ class Stage:
         Cut-off frequency (Hz) of the low-pass filter of the data. ``None``
         (the default) uses the full band; the meshes are then sized by the
         peak frequency of the source.
+    controls : tuple of str, optional
+        Names of the controls TAO moves in the stage, such as
+        ``("s_wave_velocity",)``; the others stay where the previous stage
+        left them. ``None`` (the default) moves every control. Alternating
+        stages invert the elastic parameters in turn, as the stages of
+        :meth:`spyro.solvers.inversion.FullWaveformInversion.run_fwi` do.
     """
 
     max_iterations: int
     cutoff: float | None = None
+    controls: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -808,9 +815,18 @@ class MeshAdaptiveFWI:
     ------
     ValueError
         If the strategy is unknown, the grid is not on the ensemble's spatial
-        communicator, a noise level is not positive, or the elastic controls
+        communicator, a noise level is not positive, the elastic controls
         and material do not make up an isotropic elastic medium with
-        :math:`v_s` among the controls.
+        :math:`v_s` among the controls, or a stage names no control or one
+        that is not a control.
+
+    Notes
+    -----
+    A control a stage does not move is held by bounds equal to its current
+    value in the TAO solves of the stage, and it is left out of the
+    projected gradient of the audits. The upper bounds of :attr:`bounds`
+    still set the time steps and the damping layer, so the time step of a
+    mesh stays stable when a later stage moves that control.
     """
 
     def __init__(
@@ -877,6 +893,16 @@ class MeshAdaptiveFWI:
         }
         self.observed = observed
         self.stages = list(stages)
+        for stage in self.stages:
+            if stage.controls is not None and (
+                not stage.controls or not set(stage.controls) <= set(self.model)
+            ):
+                raise ValueError(
+                    f"A stage moves {stage.controls}; the controls are "
+                    f"{sorted(self.model)}."
+                )
+        #: The controls the current stage moves; the others are held.
+        self._moving = frozenset(self.model)
         self.policy = policy
         self.output_dir = Path(output_dir)
         self.window = window
@@ -1048,10 +1074,13 @@ class MeshAdaptiveFWI:
             self.output_dir.mkdir(parents=True, exist_ok=True)
             np.savez(self.output_dir / f"model_iter{iteration:03d}.npz", **self.model)
         if self._writer:
+            # A VTK collection takes the same functions in the same order at
+            # every step, while TAO returns the controls in the order of the
+            # functional.
             self._models_file.write(
                 *(
-                    self.grid.function(values, name=name)
-                    for name, values in self.model.items()
+                    self.grid.function(self.model[name], name=name)
+                    for name in sorted(self.model)
                 ),
                 time=iteration,
             )
@@ -1433,8 +1462,11 @@ class MeshAdaptiveFWI:
         Returns
         -------
         numpy.ndarray
-            ``True`` where a step along :math:`-g` stays inside the bounds.
+            ``True`` where a step along :math:`-g` stays inside the bounds;
+            ``False`` everywhere for a control the current stage holds.
         """
+        if name not in self._moving:
+            return np.zeros(self.grid.shape, dtype=bool)
         lower, upper = (
             np.broadcast_to(np.asarray(bound, dtype=float), self.grid.shape)
             for bound in self.bounds[name]
@@ -2256,10 +2288,16 @@ class MeshAdaptiveFWI:
                     return True
             return False
 
+        # A control the stage holds gets bounds at its current value: TAO
+        # leaves it there. Its own bounds keep the time step of the mesh.
         solution = minimize_with_tao(
             functional,
             bounds=[
-                tuple(self._bound(bound) for bound in self.bounds[name])
+                (
+                    tuple(self._bound(bound) for bound in self.bounds[name])
+                    if name in self._moving
+                    else tuple(self._bound(self.model[name]) for _ in range(2))
+                )
                 for name in local.names
             ],
             comm=self.comm,
@@ -2315,8 +2353,13 @@ class MeshAdaptiveFWI:
         for index, stage in enumerate(self.stages):
             operator = TraceOperator(self.window, stage.cutoff)
             frequency = stage.cutoff or self.peak_frequency
+            self._moving = frozenset(stage.controls or self.model)
             self._log(
-                "stage_start", stage=index, cutoff=stage.cutoff, frequency=frequency
+                "stage_start",
+                stage=index,
+                cutoff=stage.cutoff,
+                frequency=frequency,
+                controls=sorted(self._moving),
             )
             if self.mesh is None:
                 self._initial_mesh(operator, frequency)

@@ -24,7 +24,18 @@ sea floor (``marmousi_window_elastic_s250.npz``, with ``vp``, ``vs``,
 their true values. The sources are vertical point forces, the traces are
 both displacement components, the top is traction free and the sides and
 bottom are traction free inside a damping layer. The meshes are sized by
-:math:`v_s`; misfit, audits and noise use the full traces.
+:math:`v_s`; misfit, audits and noise use the full traces. With
+``--elastic-controls vs+vp`` the P-wave velocity is inverted too, and
+``--stages vs:10,vp:10`` moves the two in turn (see
+:class:`spyro.adaptivity.Stage`): each stage runs TAO on its controls only,
+from the model the previous stage left.
+
+The time step is computed at the upper bounds of the controls, so that every
+model TAO tries is stable. The uniform upper bound of the P-wave velocity
+(``--upper-factor`` times its largest true value) puts the fastest velocity in
+the small elements of the slow shallow layers and cuts the time step there;
+``--vp-upper initial:1.3`` bounds it instead by 1.3 times the starting model
+at each node, never above the uniform bound.
 
 The starting model smooths the true slowness with a Gaussian of ``--sigma``
 (below the sea floor in the acoustic case). Two steps::
@@ -83,6 +94,13 @@ WATER_VELOCITY = 1.5
 N_SOURCES = 6
 N_RECEIVERS = 101
 Window = Callable[[np.ndarray, int], np.ndarray]
+#: Short names of the velocities on the command line.
+CONTROL_NAMES = {"vs": "s_wave_velocity", "vp": "p_wave_velocity"}
+#: Controls of ``--elastic-controls``, the one that sizes the meshes first.
+ELASTIC_CONTROLS = {
+    "vs": ("s_wave_velocity",),
+    "vs+vp": ("s_wave_velocity", "p_wave_velocity"),
+}
 
 
 @dataclass
@@ -102,7 +120,7 @@ class Case:
     true : dict of str to femwavemesh.VelocityGrid
         True value of each material parameter.
     control : str
-        The parameter inverted on the grid.
+        The parameter that sizes the meshes, the first one inverted.
     fixed : dict of str to femwavemesh.VelocityGrid or None
         The elastic parameters that are not inverted; ``None`` for the
         acoustic wave.
@@ -110,6 +128,8 @@ class Case:
         Horizontal interfaces of every mesh.
     window : callable or None
         Window of the audits and of the noise level.
+    controls : tuple of str
+        Every parameter inverted on the grid, ``control`` first.
     """
 
     elastic: bool
@@ -122,6 +142,7 @@ class Case:
     fixed: dict[str, VelocityGrid] | None
     conforming_depths: list[float]
     window: Window | None
+    controls: tuple[str, ...]
 
     def material(self, values: dict[str, VelocityGrid] | None = None) -> object:
         """Return the material of the waves, as the pilot takes it.
@@ -129,7 +150,7 @@ class Case:
         Parameters
         ----------
         values : dict of str to femwavemesh.VelocityGrid, optional
-            Values of the inverted parameter; the true ones by default.
+            Values of the inverted parameters; the true ones by default.
 
         Returns
         -------
@@ -139,7 +160,41 @@ class Case:
         values = self.true if values is None else values
         if not self.elastic:
             return values[self.control]
-        return {**self.fixed, self.control: values[self.control]}
+        return {**self.fixed, **{name: values[name] for name in self.controls}}
+
+
+def vp_upper_factor(text: str) -> float | None:
+    """Read ``--vp-upper``.
+
+    Parameters
+    ----------
+    text : str
+        ``uniform``, or ``initial:F`` with a finite ``F >= 1``.
+
+    Returns
+    -------
+    float or None
+        ``F``, the factor over the starting P-wave velocity at each node, or
+        ``None`` for the uniform bound.
+
+    Raises
+    ------
+    argparse.ArgumentTypeError
+        If ``text`` is neither form. A factor below one would put the
+        starting model above its own bound.
+    """
+    if text == "uniform":
+        return None
+    kind, _, factor = text.partition(":")
+    try:
+        value = float(factor)
+    except ValueError:
+        value = float("nan")
+    if kind != "initial" or not 1.0 <= value < np.inf:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not 'uniform' or 'initial:F' with a finite F >= 1."
+        )
+    return value
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -201,6 +256,19 @@ def parse_arguments() -> argparse.Namespace:
         help="keep the mesh verified at the starting model during the iterations",
     )
     parser.add_argument("--iterations", type=int, default=30)
+    parser.add_argument(
+        "--elastic-controls",
+        choices=list(ELASTIC_CONTROLS),
+        default="vs",
+        help="elastic: the velocities inverted; the others are fixed at their "
+        "true values",
+    )
+    parser.add_argument(
+        "--stages",
+        help="stages as 'vs:10,vp:10': each moves the listed controls (vs, vp "
+        "or vs+vp) for that many iterations; default: one stage of "
+        "--iterations that moves every control",
+    )
     parser.add_argument("--frequency", type=float, default=5.0, help="Hz")
     parser.add_argument("--final-time", type=float, default=2.0, help="s")
     parser.add_argument("--degree", type=int, default=4, help="KMV degree")
@@ -283,6 +351,16 @@ def parse_arguments() -> argparse.Namespace:
         type=float,
         default=0.9,
         help="elastic: lower bound over the smallest true value of the control",
+    )
+    parser.add_argument(
+        "--vp-upper",
+        type=vp_upper_factor,
+        default=None,
+        metavar="{uniform,initial:F}",
+        help="elastic, vs+vp: upper bound of vp, which sets the time step; "
+        "'initial:F' is F times the starting vp at each node, never above "
+        "the uniform bound (default: uniform, --upper-factor times the "
+        "largest true vp)",
     )
     parser.add_argument("--audit-every", type=int, default=8)
     parser.add_argument(
@@ -390,6 +468,8 @@ def build_case(args: argparse.Namespace) -> Case:
         The case.
     """
     elastic = args.wave == "elastic"
+    if not elastic and args.elastic_controls != "vs":
+        raise SystemExit("--elastic-controls is for --wave elastic.")
     depth = DEPTH - float(np.load(args.model)["z_top_km"]) if elastic else DEPTH
     offset = X_RANGE[0] - PAD
     x0, x1 = PAD, X_RANGE[1] - offset
@@ -475,6 +555,7 @@ def build_case(args: argparse.Namespace) -> Case:
             None,
             [SEA_FLOOR],
             window,
+            ("p_wave_velocity",),
         )
     # Vertical point forces, traction-free top, traction-free sides and
     # bottom inside the damping layer; the material placeholders are
@@ -505,7 +586,8 @@ def build_case(args: argparse.Namespace) -> Case:
             ("s_wave_velocity", "vs"),
         )
     }
-    fixed = {name: true[name] for name in ("density", "p_wave_velocity")}
+    controls = ELASTIC_CONTROLS[args.elastic_controls]
+    fixed = {name: field for name, field in true.items() if name not in controls}
     return Case(
         True,
         domain,
@@ -517,6 +599,7 @@ def build_case(args: argparse.Namespace) -> Case:
         fixed,
         [],
         None,
+        controls,
     )
 
 
@@ -544,7 +627,7 @@ def shot_ensemble(args: argparse.Namespace) -> fire.Ensemble:
 def starting_model(
     case: Case, sigma: float, spacing: float = 0.01
 ) -> dict[str, VelocityGrid]:
-    """Smooth the slowness of the inverted parameter.
+    """Smooth the slowness of each inverted parameter.
 
     In the acoustic case only the sediment is smoothed, so that the water
     does not leak down; the water keeps its velocity.
@@ -561,23 +644,26 @@ def starting_model(
     Returns
     -------
     dict of str to femwavemesh.VelocityGrid
-        The starting value of the inverted parameter.
+        The starting value of each inverted parameter.
     """
     z, x = case.domain.grid(spacing)
     Z, X = np.meshgrid(z, x, indexing="ij")
-    velocity = case.true[case.control](Z, X)
-    inverted = (
-        (velocity > WATER_VELOCITY + 1e-6).astype(float)
-        if not case.elastic
-        else np.ones_like(velocity)
-    )
     width = sigma / spacing
-    weight = gaussian_filter(inverted, width, mode="nearest")
-    slowness = gaussian_filter(inverted / velocity, width, mode="nearest")
-    smooth = np.where(
-        inverted > 0, weight / np.maximum(slowness, 1e-12), WATER_VELOCITY
-    )
-    return {case.control: VelocityGrid(smooth, z[0], x[0], spacing, spacing)}
+    models = {}
+    for name in case.controls:
+        velocity = case.true[name](Z, X)
+        inverted = (
+            (velocity > WATER_VELOCITY + 1e-6).astype(float)
+            if not case.elastic
+            else np.ones_like(velocity)
+        )
+        weight = gaussian_filter(inverted, width, mode="nearest")
+        slowness = gaussian_filter(inverted / velocity, width, mode="nearest")
+        smooth = np.where(
+            inverted > 0, weight / np.maximum(slowness, 1e-12), WATER_VELOCITY
+        )
+        models[name] = VelocityGrid(smooth, z[0], x[0], spacing, spacing)
+    return models
 
 
 def grid_nodes(grid: ParameterGrid) -> tuple[np.ndarray, np.ndarray]:
@@ -788,6 +874,7 @@ def prepare(args: argparse.Namespace) -> None:
         model=str(args.model),
         mesh=str(mesh),
         fine_dt=dt,
+        controls=" ".join(case.controls),
     )
     data.with_suffix(".check.json").write_text(json.dumps(check, indent=1))
     print(
@@ -806,7 +893,7 @@ def prepare(args: argparse.Namespace) -> None:
 
 def grid_models(
     args: argparse.Namespace, case: Case, comm: fire.MPI.Comm | None = None
-) -> tuple[ParameterGrid, np.ndarray, np.ndarray, np.ndarray | None]:
+) -> tuple[ParameterGrid, dict, dict, np.ndarray | None]:
     """Return the parameter grid with the true and starting models on it.
 
     Parameters
@@ -821,22 +908,23 @@ def grid_models(
     Returns
     -------
     tuple
-        The grid, the true and starting values of the inverted parameter on
-        it, and the mask of the nodes in the water (``None`` for the elastic
-        land window).
+        The grid; the true and the starting values on it of each inverted
+        parameter, keyed by name; and the mask of the nodes in the water
+        (``None`` for the elastic land window).
     """
     layer = None if case.elastic else (SEA_FLOOR, WATER_VELOCITY)
     grid = ParameterGrid(
         case.domain, args.grid_spacing, "Q1", comm=comm, fixed_layer=layer
     )
     Z, X = grid_nodes(grid)
-    true_model = case.true[case.control](Z, X)
-    initial_model = starting_model(case, args.sigma)[case.control](Z, X)
+    start = starting_model(case, args.sigma)
+    true_models = {name: case.true[name](Z, X) for name in case.controls}
+    initial_models = {name: start[name](Z, X) for name in case.controls}
     water = None
     if not case.elastic:
         water = grid.above_layer(Z)
-        initial_model[water] = WATER_VELOCITY
-    return grid, true_model, initial_model, water
+        initial_models[case.control][water] = WATER_VELOCITY
+    return grid, true_models, initial_models, water
 
 
 def invert_on_uniform_mesh(
@@ -1041,6 +1129,110 @@ def invert_on_uniform_mesh(
     return report, model
 
 
+def parse_stages(args: argparse.Namespace, case: Case) -> list[Stage]:
+    """Return the stages of ``--stages``, or one stage of ``--iterations``.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Command-line settings.
+    case : Case
+        The case.
+
+    Returns
+    -------
+    list of Stage
+        The stages, each with the controls it moves.
+
+    Raises
+    ------
+    SystemExit
+        If a stage is not ``name:iterations``, with ``name`` among ``vs``,
+        ``vp`` and ``vs+vp`` and inverted, and a positive number of
+        iterations.
+    """
+    if args.stages is None:
+        return [Stage(args.iterations)]
+    stages = []
+    for item in args.stages.split(","):
+        names, _, iterations = item.strip().partition(":")
+        controls = tuple(CONTROL_NAMES.get(name) for name in names.split("+"))
+        if (
+            not iterations.isdigit()
+            or int(iterations) <= 0
+            or not set(controls) <= set(case.controls)
+        ):
+            raise SystemExit(
+                f"--stages: {item!r} is not 'name:iterations' with a name among "
+                f"{sorted(n for n, c in CONTROL_NAMES.items() if c in case.controls)}."
+            )
+        stages.append(Stage(int(iterations), controls=controls))
+    return stages
+
+
+def control_bounds(
+    args: argparse.Namespace,
+    case: Case,
+    true_models: dict[str, np.ndarray],
+    initial_models: dict[str, np.ndarray],
+    water: np.ndarray | None,
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Return the lower and upper bounds of each control on the grid.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Command-line settings: ``upper_factor``, ``lower_factor`` and
+        ``vp_upper``.
+    case : Case
+        The case; only ``case.elastic`` is read.
+    true_models, initial_models : dict of str to numpy.ndarray
+        True and starting values of each control on the grid.
+    water : numpy.ndarray or None
+        Mask of the nodes in the water (acoustic case).
+
+    Returns
+    -------
+    dict of str to tuple of numpy.ndarray
+        ``(lower, upper)`` of each control. The upper bound is
+        ``--upper-factor`` times the largest true value (the water velocity in
+        the water). With ``--vp-upper initial:F`` the one of the P-wave
+        velocity is ``F`` times its starting value at each node, never above
+        that uniform bound.
+
+    Raises
+    ------
+    SystemExit
+        If ``--vp-upper initial:F`` is given and the P-wave velocity is not an
+        elastic control.
+
+    Notes
+    -----
+    The loop computes the time step at the upper bounds, so that every model
+    TAO tries is stable. The meshes follow :math:`v_s`, and the uniform bound
+    puts the fastest P-wave velocity in the small elements of the slow
+    shallow layers; the bound by the starting model keeps it local.
+    """
+    vp = CONTROL_NAMES["vp"]
+    if args.vp_upper is not None and not (case.elastic and vp in true_models):
+        raise SystemExit("--vp-upper initial:F needs --elastic-controls vs+vp.")
+    bounds = {}
+    for name, true_model in true_models.items():
+        largest = args.upper_factor * float(true_model.max())
+        if case.elastic:
+            lower = np.full(
+                true_model.shape, args.lower_factor * float(true_model.min())
+            )
+            upper = np.full(true_model.shape, largest)
+            if name == vp and args.vp_upper is not None:
+                upper = np.minimum(args.vp_upper * initial_models[name], largest)
+            bounds[name] = (lower, upper)
+        else:
+            lower = np.full(true_model.shape, WATER_VELOCITY)
+            bounds[name] = (lower, np.where(water, WATER_VELOCITY, largest))
+    return bounds
+
+
 def run_case(args: argparse.Namespace) -> None:
     """Run the inversion of one case.
 
@@ -1069,15 +1261,15 @@ def run_case(args: argparse.Namespace) -> None:
     records = [np.array(record) for record in stored["records"]]
     record_dt = float(stored["dt"])
     case = build_case(args)
+    if "controls" in stored and str(stored["controls"]) != " ".join(case.controls):
+        raise ValueError(
+            f"--elastic-controls differs from the one of {args.data}: its "
+            "starting model was checked with other controls."
+        )
     ensemble = shot_ensemble(args)
-    grid, true_model, initial_model, water = grid_models(args, case, ensemble.comm)
-    largest = args.upper_factor * float(true_model.max())
-    if case.elastic:
-        lower = np.full(grid.shape, args.lower_factor * float(true_model.min()))
-        upper = np.full(grid.shape, largest)
-    else:
-        lower = np.full(grid.shape, WATER_VELOCITY)
-        upper = np.where(water, WATER_VELOCITY, largest)
+    grid, true_models, initial_models, water = grid_models(args, case, ensemble.comm)
+    stages = parse_stages(args, case)
+    bounds = control_bounds(args, case, true_models, initial_models, water)
     audit = TraceOperator(case.window)
     norms = [
         TraceOperator.norm(audit.apply(record, record_dt, shot), record_dt)
@@ -1098,19 +1290,22 @@ def run_case(args: argparse.Namespace) -> None:
     output.mkdir(parents=True, exist_ok=True)
     misfit_window = case.window if args.misfit_window else None
     if args.strategy == "uniform":
+        if len(case.controls) > 1 or args.stages is not None:
+            raise SystemExit("--strategy uniform inverts one control in one stage.")
         report, final_model = invert_on_uniform_mesh(
             args,
             case,
             grid,
-            initial_model,
+            initial_models[case.control],
             observed,
             TraceOperator(misfit_window),
-            (lower, upper),
+            bounds[case.control],
             water,
             noise_levels,
             ensemble,
             output,
         )
+        final_models = {case.control: final_model}
     else:
         policy = MeshPolicy(
             noise_level=noise_levels,
@@ -1129,11 +1324,11 @@ def run_case(args: argparse.Namespace) -> None:
             case.dictionary,
             case.domain,
             grid,
-            {case.control: initial_model} if case.elastic else initial_model,
+            initial_models if case.elastic else initial_models[case.control],
             observed,
-            [Stage(args.iterations)],
+            stages,
             policy,
-            bounds={case.control: (lower, upper)} if case.elastic else (lower, upper),
+            bounds=bounds if case.elastic else bounds[case.control],
             output_dir=output,
             conforming_depths=case.conforming_depths,
             tao_options={"tao_gatol": 1e-14, "tao_grtol": 0.0, "tao_gttol": 0.0},
@@ -1145,8 +1340,8 @@ def run_case(args: argparse.Namespace) -> None:
             material=case.fixed,
         )
         report = fwi.run()
-        final_model = fwi.model[case.control]
-    write_summary(args, case, report, final_model, report["elapsed_s"], ensemble.comm)
+        final_models = fwi.model
+    write_summary(args, case, report, final_models, report["elapsed_s"], ensemble.comm)
 
 
 def summarize(args: argparse.Namespace) -> None:
@@ -1168,7 +1363,10 @@ def summarize(args: argparse.Namespace) -> None:
     if report["events"][-1]["event"] != "end":
         raise SystemExit(f"{output}: the inversion has not finished.")
     case = build_case(args)
-    final = np.load(output / "model_stage0.npz")[case.control]
+    # The model the last stage ends with.
+    stages = sorted(output.glob("model_stage*.npz"), key=lambda p: int(p.stem[11:]))
+    with np.load(stages[-1]) as last:
+        final = {name: last[name] for name in case.controls}
     write_summary(args, case, report, final, report["events"][-1]["elapsed_s"])
 
 
@@ -1213,7 +1411,7 @@ def write_summary(
     args: argparse.Namespace,
     case: Case,
     report: dict,
-    final_model: np.ndarray,
+    final_models: dict[str, np.ndarray],
     elapsed: float,
     comm: fire.MPI.Comm | None = None,
 ) -> None:
@@ -1227,8 +1425,8 @@ def write_summary(
         The case.
     report : dict
         Report of the inversion (``report_fwi.json``).
-    final_model : numpy.ndarray
-        Final value of the inverted parameter on the grid.
+    final_models : dict of str to numpy.ndarray
+        Final value on the grid of each inverted parameter.
     elapsed : float
         Wall time of the inversion (s).
     comm : mpi4py.MPI.Comm, optional
@@ -1239,22 +1437,29 @@ def write_summary(
     None
         ``summary.json``, ``model_true.npy``, ``model_initial.npy`` and
         ``model_region.npy`` (the region of the errors) are written to
-        ``--output`` by the first process.
+        ``--output`` by the first process. The models are those of
+        ``case.control``; with more controls, ``model_true.npz`` and
+        ``model_initial.npz`` hold every one, and ``summary.json`` has the
+        errors of each under ``by_control``.
     """
-    grid, true_model, initial_model, water = grid_models(args, case, comm)
+    grid, true_models, initial_models, water = grid_models(args, case, comm)
     Z, X = grid_nodes(grid)
     inverted = case.domain.in_interior(Z, X)
     if water is not None:
         inverted &= ~water
     shallow = inverted & (Z >= -1.0)
 
-    def model_error(model: np.ndarray, region: np.ndarray = inverted) -> float:
+    def model_error(
+        name: str, model: np.ndarray, region: np.ndarray = inverted
+    ) -> float:
         """Return the root mean square error of a model in a region.
 
         Parameters
         ----------
+        name : str
+            The inverted parameter.
         model : numpy.ndarray
-            Model on the grid.
+            Its model on the grid.
         region : numpy.ndarray, optional
             Mask of the region; the default is the inverted region outside
             the pad.
@@ -1264,15 +1469,32 @@ def write_summary(
         float
             Error (km/s).
         """
-        return float(np.sqrt(np.mean((model - true_model)[region] ** 2)))
+        return float(np.sqrt(np.mean((model - true_models[name])[region] ** 2)))
 
+    by_control = {}
+    for name in case.controls:
+        initial = model_error(name, initial_models[name])
+        final = model_error(name, final_models[name])
+        floor = bandlimited_floor(
+            true_models[name], inverted, args.grid_spacing, args.frequency
+        )
+        by_control[name] = {
+            "model_rms_error_initial": initial,
+            "model_rms_error_final": final,
+            "model_rms_error_shallow": model_error(name, final_models[name], shallow),
+            "model_rms_error_deep": model_error(
+                name, final_models[name], inverted & ~shallow
+            ),
+            "bandlimited_floor": floor,
+            "recoverable_gap_closed": (initial - final) / (initial - floor),
+        }
     events, history = report["events"], report["history"]
     final_audits = [e for e in events if e["event"] == "final_audit"]
-    initial, final = model_error(initial_model), model_error(final_model)
-    floor = bandlimited_floor(true_model, inverted, args.grid_spacing, args.frequency)
     summary = {
         "wave": args.wave,
         "control": case.control,
+        "controls": list(case.controls),
+        "stages": args.stages,
         "strategy": args.strategy,
         "update_during_iterations": not args.fixed_mesh,
         "data": str(args.data),
@@ -1281,17 +1503,14 @@ def write_summary(
         "receivers": args.receivers,
         "audit_window_delay_s": None if case.window is None else args.window_delay,
         "misfit_window": args.misfit_window,
+        "vp_upper": "uniform" if args.vp_upper is None else f"initial:{args.vp_upper}",
         "iterations": len(history),
         "meshes_used": list(dict.fromkeys(h["mesh"] for h in history)),
         "final_dofs": history[-1]["dofs"] if history else None,
         "J_first": history[0]["J"] if history else None,
         "J_last": history[-1]["J"] if history else None,
-        "model_rms_error_initial": initial,
-        "model_rms_error_final": final,
-        "model_rms_error_shallow": model_error(final_model, shallow),
-        "model_rms_error_deep": model_error(final_model, inverted & ~shallow),
-        "bandlimited_floor": floor,
-        "recoverable_gap_closed": (initial - final) / (initial - floor),
+        **by_control[case.control],
+        "by_control": by_control,
         "final_audit_worst_ratio": (
             final_audits[-1]["worst_ratio"] if final_audits else None
         ),
@@ -1303,9 +1522,12 @@ def write_summary(
     }
     if fire.COMM_WORLD.rank == 0:
         output = Path(args.output)
-        np.save(output / "model_true.npy", true_model)
-        np.save(output / "model_initial.npy", initial_model)
+        np.save(output / "model_true.npy", true_models[case.control])
+        np.save(output / "model_initial.npy", initial_models[case.control])
         np.save(output / "model_region.npy", inverted)
+        if len(case.controls) > 1:
+            np.savez(output / "model_true.npz", **true_models)
+            np.savez(output / "model_initial.npz", **initial_models)
         (output / "summary.json").write_text(json.dumps(summary, indent=1))
         print("[summary] " + json.dumps(summary), flush=True)
 
