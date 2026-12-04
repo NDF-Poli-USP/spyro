@@ -14,6 +14,7 @@ import pytest
 from pyop2.configuration import configuration
 
 from spyro.abc.eik_min import Minimum_Eikonal
+from spyro.domains.space import create_function_space
 from spyro.meshing.meshing_operations import MeshOps
 from spyro.solvers.acoustic_wave import AcousticWave
 from spyro.solvers.eikonal.eikonal_eq import Eikonal_Modeling
@@ -21,6 +22,13 @@ from spyro.utils.utils import global_min
 from tests.on_one_core.test_eikonal_new import wave_dict
 
 pytestmark = [pytest.mark.parallel(2), pytest.mark.eikonal]
+
+# Side in km of the square mesh of square_space
+SQUARE_SIDE = 4.0
+
+# Travel time in s from the source (-0.5, 0.25) to the boundary x = 0 for the
+# velocity c = 3 - 1.5 x of eikonal_wave: int_0^0.25 dx / (3 - 1.5 x)
+THEORETICAL_MIN_EIKONAL = np.log(3.0 / (3.0 - 1.5 * 0.25)) / 1.5
 
 
 def square_space() -> fire.FunctionSpace:
@@ -32,7 +40,61 @@ def square_space() -> fire.FunctionSpace:
         P1 space on a 4 x 4 cell mesh, so that distances between nodes and
         Eikonal ties are exact in floating point.
     """
-    return fire.FunctionSpace(fire.RectangleMesh(4, 4, 4.0, 4.0), "CG", 1)
+    mesh = fire.RectangleMesh(4, 4, SQUARE_SIDE, SQUARE_SIDE)
+    return create_function_space(mesh, "CG", 1)
+
+
+def node_coordinates(V: fire.FunctionSpace) -> np.ndarray:
+    """Return the coordinates of the nodes of a space of `square_space`'s mesh.
+
+    Parameters
+    ----------
+    V : `Firedrake.FunctionSpace`
+        Scalar function space on the mesh of `square_space`.
+
+    Returns
+    -------
+    `numpy.ndarray`
+        Coordinates of the nodes of ``V``, owned nodes first and then halo
+        nodes, of shape ``(number of nodes, 2)``.
+    """
+    mesh_ops = MeshOps(
+        (SQUARE_SIDE, SQUARE_SIDE), dimension=2, func_space_type="scalar"
+    )
+    return mesh_ops.extract_node_positions(V.mesh(), V, output_type="array")
+
+
+def assert_same_on_all_ranks(value: object, comm: object = fire.COMM_WORLD) -> None:
+    """Check that every rank of a communicator holds the same value.
+
+    Parameters
+    ----------
+    value : `object`
+        Value on this rank, comparable with ``==``.
+    comm : `mpi4py.MPI.Comm`, optional
+        Communicator of the ranks. Default is ``firedrake.COMM_WORLD``.
+
+    Returns
+    -------
+    None
+    """
+    assert comm.allgather(value) == [value] * comm.size
+
+
+def boundary_minima(eik_bnd: list) -> list[tuple[list[float], float]]:
+    """Return the critical point and the minimum Eikonal of each boundary.
+
+    Parameters
+    ----------
+    eik_bnd : `list`
+        Boundary data returned by `critical_boundary_data`.
+
+    Returns
+    -------
+    `list`
+        ``(pnt_crit, eikmin)`` per boundary, in the order of ``eik_bnd``.
+    """
+    return [(list(pnt), eikmin) for pnt, _, eikmin, *_ in eik_bnd]
 
 
 def marked_points(marker: fire.Function) -> list[list[float]]:
@@ -49,16 +111,10 @@ def marked_points(marker: fire.Function) -> list[list[float]]:
         Sorted coordinates of the marked nodes, identical on every rank.
     """
     V = marker.function_space()
-    mesh = V.mesh()
-    coords = fire.assemble(
-        fire.interpolate(
-            fire.SpatialCoordinate(mesh),
-            fire.VectorFunctionSpace(mesh, V.ufl_element()),
-        )
-    )
+    # Owned nodes only, so that each node is counted once over the ranks
     owned = np.flatnonzero(marker.dat.data_ro)
-    points = coords.dat.data_ro[owned].tolist()
-    return sorted(sum(mesh.comm.allgather(points), []))
+    points = node_coordinates(V)[owned].tolist()
+    return sorted(sum(V.mesh().comm.allgather(points), []))
 
 
 @pytest.mark.parametrize(
@@ -183,12 +239,7 @@ def test_eikonal_bcs_local_time(
     fixed = fire.Function(V).assign(-1.0)
     for bc in bcs:
         bc.apply(fixed)
-    coords = fire.assemble(
-        fire.interpolate(
-            fire.SpatialCoordinate(mesh),
-            fire.VectorFunctionSpace(mesh, V.ufl_element()),
-        )
-    )
+    # Independent of Eikonal_Modeling.local_travel_time, which is under test
     times = [
         min(
             0.5
@@ -196,7 +247,7 @@ def test_eikonal_bcs_local_time(
             * (1.0 / velocity(s) + 1.0 / velocity(p))
             for s in sources
         )
-        for p in coords.dat.data_ro_with_halos
+        for p in node_coordinates(V)
     ]
     marked = marker.dat.data_ro_with_halos == 1.0
     np.testing.assert_allclose(
@@ -261,14 +312,10 @@ def test_ident_eik_on_bnd(
     eik.mesh = mesh
     eik.node_tol = 1e-6
     eik.yp = fire.Function(
-        fire.FunctionSpace(mesh, family, 1 if family == "CG" else 0)
+        create_function_space(mesh, family, 1 if family == "CG" else 0)
     ).interpolate(eikonal(x))
     eik.c = fire.Function(V).interpolate(1.0 + x)
-    eik.node_positions = fire.assemble(
-        fire.interpolate(
-            fire.SpatialCoordinate(mesh), fire.VectorFunctionSpace(mesh, "CG", 1)
-        )
-    ).dat.data_ro_with_halos
+    eik.node_positions = node_coordinates(V)
     bnd_ids = fire.DirichletBC(V, 0.0, 1).nodes
 
     result = eik.ident_eik_on_bnd(bnd_ids)
@@ -276,8 +323,7 @@ def test_ident_eik_on_bnd(
     assert result[0] == pytest.approx(eikmin, rel=1e-12)
     assert result[1].tolist() == pnt_crit
     assert result[2] == pytest.approx(1.0 + pnt_crit[1], rel=1e-12)
-    result = (result[0], result[1].tolist(), result[2])
-    assert mesh.comm.allgather(result) == [result] * mesh.comm.size
+    assert_same_on_all_ranks((result[0], result[1].tolist(), result[2]), mesh.comm)
 
 
 def test_global_min_reduces_over_ranks() -> None:
@@ -413,7 +459,7 @@ def critical_boundary_data(
                 ([-0.45, 1.0], 0.37796435804532014),
             ],
         ),
-        pytest.param(
+        (
             "Q",
             2,
             0.05,
@@ -423,10 +469,6 @@ def critical_boundary_data(
                 ([-1.0, 0.15000000000000002], 0.1928097578035655),
                 ([-0.5, 1.0], 0.37804633159604933),
             ],
-            marks=pytest.mark.xfail(
-                reason="Parallel result differs from serial; to be fixed",
-                raises=AssertionError,
-            ),
         ),
         (
             "T",
@@ -487,12 +529,12 @@ def test_eikonal_critical_points_match_serial(
     """
     eik_bnd = critical_boundary_data(geometry, degree, f_est, element_type)
 
-    result = [(list(pnt), eikmin) for pnt, _, eikmin, *_ in eik_bnd]
+    result = boundary_minima(eik_bnd)
     assert [pnt for pnt, _ in result] == [pnt for pnt, _ in serial]
     np.testing.assert_allclose(
         [e for _, e in result], [e for _, e in serial], rtol=1e-4
     )
-    assert fire.COMM_WORLD.allgather(result) == [result] * fire.COMM_WORLD.size
+    assert_same_on_all_ranks(result)
 
 
 def test_velocity_ranges_agree_on_all_ranks() -> None:
@@ -517,7 +559,7 @@ def test_velocity_ranges_agree_on_all_ranks() -> None:
 
     ranges = (wave.c_min, wave.c_max, wave.c_bnd_min, wave.c_bnd_max)
     np.testing.assert_allclose(ranges, (1.5, 3.0, 1.5, 3.0), rtol=1e-12)
-    assert fire.COMM_WORLD.allgather(ranges) == [ranges] * fire.COMM_WORLD.size
+    assert_same_on_all_ranks(ranges)
 
 
 def test_mesh_sizes_agree_on_all_ranks() -> None:
@@ -545,12 +587,12 @@ def test_mesh_sizes_agree_on_all_ranks() -> None:
     mesh_ops = MeshOps((1.0, 1.0), dimension=2, quadrilateral=True)
 
     _, lmin, lmax, alpha, tol = mesh_ops.representative_mesh_dimensions(
-        mesh, fire.FunctionSpace(mesh, "DG", 0)
+        mesh, create_function_space(mesh, "DG0", 0)
     )
 
     sizes = (lmin, lmax, alpha, tol)
     np.testing.assert_allclose((lmin, lmax), (1.0 / 64, 15.0 / 64), atol=1e-6)
-    assert fire.COMM_WORLD.allgather(sizes) == [sizes] * fire.COMM_WORLD.size
+    assert_same_on_all_ranks(sizes)
 
 
 def test_eikonal_kernels_agree_on_all_ranks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -584,7 +626,7 @@ def test_eikonal_kernels_agree_on_all_ranks(monkeypatch: pytest.MonkeyPatch) -> 
     eik_bnd = critical_boundary_data("Q", 2, 0.05, "underintegrated")
 
     np.testing.assert_allclose(
-        [eikmin for _, _, eikmin, *_ in eik_bnd],
+        [eikmin for _, eikmin in boundary_minima(eik_bnd)],
         [0.0660405994505825, 0.18864019575613442, 0.3759377789296918],
         rtol=1e-4,
     )
@@ -620,18 +662,17 @@ def test_local_time_eikonal_matches_theory_on_all_ranks(geometry: str) -> None:
     -------
     None
     """
-    theory = np.log(3.0 / (3.0 - 1.5 * 0.25)) / 1.5
     eikmins = []
     for f_est in (0.05, 0.06):
         eik_bnd = critical_boundary_data(
             geometry, 2, f_est, "consistent", source_bc_eik="local_time"
         )
-        result = [(list(pnt), eikmin) for pnt, _, eikmin, *_ in eik_bnd]
-        assert fire.COMM_WORLD.allgather(result) == [result] * fire.COMM_WORLD.size
+        result = boundary_minima(eik_bnd)
+        assert_same_on_all_ranks(result)
         eikmins.append(result[0][1])
 
-    np.testing.assert_allclose(eikmins, theory, rtol=6e-3)
-    assert abs(eikmins[1] - eikmins[0]) < 1e-3 * theory
+    np.testing.assert_allclose(eikmins, THEORETICAL_MIN_EIKONAL, rtol=6e-3)
+    assert abs(eikmins[1] - eikmins[0]) < 1e-3 * THEORETICAL_MIN_EIKONAL
 
 
 @pytest.mark.parametrize(
@@ -688,7 +729,6 @@ def test_local_time_eikonal_3d_matches_theory_on_all_ranks(
     Complete documentation, with the error table over N and f_est:
     tests/documentation_tests/test_eikonal_parallel__test_local_time_eikonal_3d_matches_theory_on_all_ranks.md
     """
-    theory = np.log(3.0 / (3.0 - 1.5 * 0.25)) / 1.5
     eik_bnd = critical_boundary_data(
         geometry,
         2,
@@ -698,8 +738,8 @@ def test_local_time_eikonal_3d_matches_theory_on_all_ranks(
         dimension=3,
         edge_length=edge_length,
     )
-    result = [(list(pnt), eikmin) for pnt, _, eikmin, *_ in eik_bnd]
+    result = boundary_minima(eik_bnd)
 
-    assert fire.COMM_WORLD.allgather(result) == [result] * fire.COMM_WORLD.size
+    assert_same_on_all_ranks(result)
     np.testing.assert_allclose(result[0][0], [-0.5, 0.0, 0.5], atol=1e-12)
-    np.testing.assert_allclose(result[0][1], theory, rtol=1e-2)
+    np.testing.assert_allclose(result[0][1], THEORETICAL_MIN_EIKONAL, rtol=1e-2)
