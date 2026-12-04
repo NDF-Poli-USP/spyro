@@ -53,7 +53,8 @@ Flow:
    adjoint indicator; the audit gives the error. A new mesh is designed from
    the indicator, with the budget predicted from the error (it may go up or
    down), and verified by the audit, growing the budget until it is
-   accepted.
+   accepted. With ``design_each_stage=False`` this happens at the first
+   stage only, at the starting model, and the later stages keep its mesh.
 3. *Inside a stage.* TAO runs on the accepted mesh. After each accepted
    iterate the ratio is *predicted* from quantities TAO already has: on a
    fixed mesh :math:`E_s` and :math:`e_g` change slowly, while
@@ -207,6 +208,13 @@ class MeshPolicy:
         Audit the mesh inside the stages and refine it when an audit fails.
         ``False`` keeps the mesh verified at the start of each stage until
         the stage ends. Default ``True``.
+    design_each_stage : bool, optional
+        Design and verify a mesh at the start of every stage, at the model
+        the previous stage left. ``False`` does it at the start of the first
+        stage only, at the starting model, and keeps that mesh for the later
+        stages; with ``update_during_iterations=False`` the mesh then never
+        changes after the first design. Every stage needs the same cutoff.
+        Default ``True``.
     eta_reliable : float, optional
         Relative pilot error up to which the pilot is trusted. Default ``0.3``.
     cpw_start : float, optional
@@ -296,6 +304,7 @@ class MeshPolicy:
     epsilon_max: float | None = 0.05
     strategy: str = "adjoint"
     update_during_iterations: bool = True
+    design_each_stage: bool = True
     eta_reliable: float = 0.3
     cpw_start: float = 1.33
     cpw_factor: float = 1.5
@@ -904,6 +913,11 @@ class MeshAdaptiveFWI:
         #: The controls the current stage moves; the others are held.
         self._moving = frozenset(self.model)
         self.policy = policy
+        if not policy.design_each_stage and len({s.cutoff for s in self.stages}) > 1:
+            raise ValueError(
+                "design_each_stage=False keeps the mesh of the first stage, so "
+                "every stage needs the same cutoff."
+            )
         self.output_dir = Path(output_dir)
         self.window = window
         self.audit_window = window if audit_window is None else audit_window
@@ -2363,7 +2377,13 @@ class MeshAdaptiveFWI:
             )
             if self.mesh is None:
                 self._initial_mesh(operator, frequency)
-            verified = self._start_stage(operator, frequency)
+            if index == 0 or p.design_each_stage:
+                verified = self._start_stage(operator, frequency)
+            else:
+                # The mesh designed at the starting model, and its verdict.
+                self._log(
+                    "stage_mesh_kept", stage=index, mesh=self.mesh.name, dofs=self.dofs
+                )
             budget = stage.max_iterations
             while budget > 0:
                 used, reason, audit = self._optimize(index, operator, budget, verified)

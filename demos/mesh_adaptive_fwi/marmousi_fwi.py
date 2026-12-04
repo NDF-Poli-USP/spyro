@@ -48,6 +48,8 @@ The starting model smooths the true slowness with a Gaussian of ``--sigma``
 case, and checks the starting model: the time shift between the traces of the
 two models must stay below half a period. Each case writes
 ``report_fwi.json``, the meshes, the models and ``summary.json``.
+``--fixed-mesh --design-once`` keeps the mesh designed and verified at the
+starting model for the whole inversion, every stage included.
 ``--strategy uniform --uniform-size h`` runs TAO on a uniform mesh of size
 ``h`` without designing or auditing a mesh; ``--summarize`` writes
 ``summary.json`` again from the files of a finished case.
@@ -254,6 +256,13 @@ def parse_arguments() -> argparse.Namespace:
         "--fixed-mesh",
         action="store_true",
         help="keep the mesh verified at the starting model during the iterations",
+    )
+    parser.add_argument(
+        "--design-once",
+        action="store_true",
+        help="design and verify the mesh at the first stage only, at the "
+        "starting model, and keep it for the later stages; with --fixed-mesh "
+        "the mesh never changes after that",
     )
     parser.add_argument("--iterations", type=int, default=30)
     parser.add_argument(
@@ -1312,6 +1321,7 @@ def run_case(args: argparse.Namespace) -> None:
             xi=None if args.xi < 0 else args.xi,
             strategy=args.strategy,
             update_during_iterations=not args.fixed_mesh,
+            design_each_stage=not args.design_once,
             unified_rule=args.unified_mesh_rule,
             audit_only_on_prediction=args.audit_only_on_prediction,
             audit_every=args.audit_every,
@@ -1497,6 +1507,7 @@ def write_summary(
         "stages": args.stages,
         "strategy": args.strategy,
         "update_during_iterations": not args.fixed_mesh,
+        "design_each_stage": not args.design_once,
         "data": str(args.data),
         "model": args.model,
         "sources": args.sources,

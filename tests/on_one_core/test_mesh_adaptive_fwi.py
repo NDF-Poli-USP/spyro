@@ -868,7 +868,10 @@ def test_elastic_mesh_adaptive_fwi(tmp_path) -> None:
 
 
 def elastic_inversion(
-    tmp_path: os.PathLike, stages: list, controls: tuple = ("s_wave_velocity",)
+    tmp_path: os.PathLike,
+    stages: list,
+    controls: tuple = ("s_wave_velocity",),
+    **policy,
 ) -> MeshAdaptiveFWI:
     """Return a small elastic inversion of the two-layer model.
 
@@ -881,6 +884,8 @@ def elastic_inversion(
     controls : tuple of str, optional
         The elastic parameters inverted on the grid; the others are fixed at
         their true values.
+    **policy
+        Further options of the :class:`MeshPolicy`.
 
     Returns
     -------
@@ -904,7 +909,7 @@ def elastic_inversion(
         {name: start[name] for name in controls},
         observed,
         stages,
-        MeshPolicy(noise_level=1e-4, audit_every=1, max_dofs=8000),
+        MeshPolicy(noise_level=1e-4, audit_every=1, max_dofs=8000, **policy),
         bounds={name: bounds[name] for name in controls},
         output_dir=tmp_path,
         material={name: f for name, f in true.items() if name not in controls},
@@ -924,6 +929,22 @@ def test_stage_controls_must_be_controls(tmp_path, moves: tuple) -> None:
     """
     with pytest.raises(ValueError, match="A stage moves"):
         elastic_inversion(tmp_path, [Stage(1), Stage(1, controls=moves)])
+
+
+def test_design_once_needs_one_cutoff(tmp_path) -> None:
+    """Keeping the mesh of the first stage needs the same cutoff in every stage.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Output directory.
+    """
+    with pytest.raises(ValueError, match="same cutoff"):
+        elastic_inversion(
+            tmp_path, [Stage(1, cutoff=3.0), Stage(1)], design_each_stage=False
+        )
+    # The same cutoff everywhere is accepted.
+    elastic_inversion(tmp_path, [Stage(1), Stage(1)], design_each_stage=False)
 
 
 def test_held_control_is_out_of_the_projected_gradient(tmp_path) -> None:
@@ -1030,3 +1051,39 @@ def test_audit_ratios() -> None:
     assert not audit.time_dominated
     audit.xi = None
     assert audit.gradient_ratio == 0.0
+
+
+@heavy
+def test_design_once_keeps_the_mesh_of_the_starting_model(tmp_path) -> None:
+    """With one design and a fixed mesh, every stage runs on the first mesh.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Output directory.
+    """
+    both = ("s_wave_velocity", "p_wave_velocity")
+    fwi = elastic_inversion(
+        tmp_path,
+        [
+            Stage(2, controls=("s_wave_velocity",)),
+            Stage(2, controls=("p_wave_velocity",)),
+        ],
+        controls=both,
+        design_each_stage=False,
+        update_during_iterations=False,
+    )
+    report = fwi.run()
+    events = report["events"]
+    kinds = [e["event"] for e in events]
+    # One design, at the starting model; the second stage keeps its mesh.
+    assert kinds.count("stage_pilot") == 1
+    kept = [e for e in events if e["event"] == "stage_mesh_kept"]
+    assert [e["stage"] for e in kept] == [1]
+    second = kinds.index("stage_start", kinds.index("stage_start") + 1)
+    assert not {"stage_pilot", "verification", "audit", "recovery"} & set(
+        kinds[second:]
+    )
+    meshes = {e["mesh"] for e in report["history"]}
+    assert meshes == {kept[0]["mesh"]}
+    assert all(np.isfinite(e["J"]) for e in report["history"])
