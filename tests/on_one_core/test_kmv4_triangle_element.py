@@ -18,12 +18,10 @@ import itertools
 import FIAT
 import firedrake as fire
 import numpy as np
-import pytest
 from finat.quadrature import make_quadrature
 
 import spyro
 from spyro.mpi.spyro_mpi import SpyroEnsemble
-from spyro.version_control import is_firedrake_new
 from tests.parallel.test_gradient_auto_adjoint import dictionary as AUTO_ADJOINT_DICT
 
 # Nodes of the degree 4 KMV triangle on the UFC reference triangle, and the
@@ -91,17 +89,6 @@ KMV4_FORWARD = {
         "functional": 3.139678581583232e-05,
     },
 }
-
-L2_RIESZ_KMV4_XFAIL = pytest.mark.xfail(
-    not is_firedrake_new(),
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "Firedrake 2025.4.1 assembles the L2 Riesz map of a KMV4 space with a "
-        "degree 8 quadrature of 16 points per cell, fewer than the 18 dofs, so "
-        "the mass matrix is singular (see test_kmv4_triangle_l2_riesz_round_trip)."
-    ),
-)
 
 
 def _polynomial(z: object, x: object) -> object:
@@ -421,7 +408,6 @@ def test_kmv4_triangle_mesh_operators() -> None:
         )
 
 
-@L2_RIESZ_KMV4_XFAIL
 def test_kmv4_triangle_l2_riesz_round_trip() -> None:
     """Check the L2 Riesz map of the KMV4 space on the mesh of the Taylor test.
 
@@ -431,7 +417,7 @@ def test_kmv4_triangle_l2_riesz_round_trip() -> None:
     Riesz map solves with the mass matrix of the default ``dx``. The test
     prints the quadrature degree of that ``dx``, the rank and condition number
     of its mass matrix, and the error of the round trip, and requires the round
-    trip to be exact. Expected failure with Firedrake 2025.4.1.
+    trip to be exact.
 
     Returns
     -------
@@ -444,8 +430,9 @@ def test_kmv4_triangle_l2_riesz_round_trip() -> None:
     matrix has rank 2279 of 2281 and the round trip errs by 281 %. This breaks
     the Taylor test of ``tests/parallel/test_gradient_auto_adjoint.py`` with
     that version, although the adjoint gradient itself is correct. With
-    2026.10.0, ``embedded_superdegree`` is 5: degree 10, full rank (condition
-    number 58), and the round trip is exact (7.1e-16).
+    2026.4.0 and 2026.10.0, the supported versions, ``embedded_superdegree`` is
+    5: degree 10, full rank (condition number 58), and the round trip is exact
+    (7.1e-16).
 
     Complete documentation:
     tests/documentation_tests/kmv4_l2_riesz.md

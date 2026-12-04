@@ -13,7 +13,7 @@ relies on it when it pairs a gradient with a direction. Firedrake's L2
 Riesz map solves with the mass matrix of the default ``dx``. The test
 prints the quadrature degree of that ``dx``, the rank and condition number
 of its mass matrix, and the error of the round trip, and requires the round
-trip to be exact. Expected failure with Firedrake 2025.4.1.
+trip to be exact.
 
 Returns
 -------
@@ -59,8 +59,12 @@ default ``dx`` has degree 10, the mass matrix has rank 2281 of 2281 and
 condition number 58, and the round trip gives <g, h> = b(h) = -12.607 to
 7.1e-16. The test passes.
 
+Measured with Firedrake 2026.4.0: the same as 2026.10.0, so the test
+passes with both supported versions.
+
 Version   superdegree   dx degree   mass rank     condition   round trip
 2025.4.1  4             8           2279 / 2281   1.25e+17    2.81
+2026.4.0  5             10          2281 / 2281   5.80e+01    7.1e-16
 2026.10.0 5             10          2281 / 2281   5.80e+01    7.1e-16
 
 Newer versions. With Firedrake 2026.4 and later, ``taylor_test`` pairs
@@ -68,9 +72,9 @@ the raw derivative (a Cofunction) with the direction through
 ``assemble(action(dJ, h))``, which does not use the Riesz map. With
 Firedrake 2026.10.0, the four-core Taylor test passes, and its L2 Riesz
 gradient paired in L2 matches the finite differences to 3.4e-07. The
-expected-failure mark is applied with Firedrake 2025.4.1 only
-(``is_firedrake_new()`` false), strict, so that the test reports as soon
-as the round trip becomes exact. Not measured with Firedrake 2026.4.0,
-where the four-core Taylor test fails in CI (rate 1.654) for a reason not
-yet identified.
+test had a strict expected-failure mark for Firedrake 2025.4.1, which is
+no longer supported; it was removed when the older supported version
+became 2026.4.0, where the round trip is exact. The four-core Taylor test
+was not measured with Firedrake 2026.4.0, where it fails in CI (rate
+1.654) for a reason not yet identified.
 ```
