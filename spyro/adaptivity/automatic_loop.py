@@ -119,6 +119,93 @@ def _root(value: float, dimension: int) -> float:
     return math.sqrt(value) if dimension == 2 else value ** (1.0 / dimension)
 
 
+def _cpw_name(cpw: float, precise: bool) -> str:
+    """Name of a uniform-CPW mesh, without extension.
+
+    Parameters
+    ----------
+    cpw : float
+        Cells per wavelength.
+    precise : bool
+        8 significant digits of :math:`C` instead of 4.
+
+    Returns
+    -------
+    str
+        ``cpw_C`` followed by :math:`C`, with ``p`` for the decimal point.
+    """
+    digits = 8 if precise else 4
+    return f"cpw_C{cpw:.{digits}g}".replace(".", "p")
+
+
+def fit_cpw_to_budget(
+    target: int,
+    guess: float,
+    build: Callable[[float], int],
+    tolerance: float,
+    dimension: int,
+    attempts: int = 32,
+) -> tuple[float, int, list[dict]]:
+    r"""Find the cells per wavelength whose mesh has a given number of DOFs.
+
+    Each attempt builds the mesh of a :math:`C` and counts its degrees of
+    freedom :math:`N`. Until both a mesh below and one above the target have
+    been seen, the next :math:`C` follows :math:`N \propto C^d`:
+    :math:`\log C \mathrel{+}= \log(N_{target}/N)/d`; once the target is
+    bracketed, :math:`\log C` is bisected. This is the search of the article's
+    v4 code (``tune_mesh`` with ``method == "cpw"``).
+
+    Parameters
+    ----------
+    target : int
+        Target number of degrees of freedom.
+    guess : float
+        First :math:`C` tried.
+    build : callable
+        ``build(C)`` generates the mesh of ``C`` and returns its degrees of
+        freedom.
+    tolerance : float
+        A mesh is accepted when :math:`|N/N_{target} - 1|` is at most this.
+    dimension : int
+        Dimension :math:`d` of the mesh.
+    attempts : int, optional
+        Largest number of meshes built. Default ``32``.
+
+    Returns
+    -------
+    tuple
+        The accepted :math:`C`, its degrees of freedom and the attempts, a
+        list of ``{"cpw": C, "dofs": N}`` in the order they were built (the
+        last one is the accepted mesh).
+
+    Raises
+    ------
+    RuntimeError
+        When no attempt is within ``tolerance`` of the target.
+    """
+    log_cpw = math.log(guess)
+    below = above = None
+    trials = []
+    for _ in range(attempts):
+        cpw = math.exp(log_cpw)
+        dofs = int(build(cpw))
+        trials.append({"cpw": cpw, "dofs": dofs})
+        if abs(dofs / target - 1.0) <= tolerance:
+            return cpw, dofs, trials
+        if dofs < target:
+            below = log_cpw if below is None else max(below, log_cpw)
+        else:
+            above = log_cpw if above is None else min(above, log_cpw)
+        if below is not None and above is not None:
+            log_cpw = 0.5 * (below + above)
+        else:
+            log_cpw += math.log(target / dofs) / dimension
+    raise RuntimeError(
+        f"No CPW mesh within {tolerance:g} of {target} DOFs after {attempts} "
+        f"attempts: {trials}"
+    )
+
+
 class AdaptationStrategy(StrEnum):
     """How the next mesh of the loop is chosen."""
 
@@ -206,6 +293,14 @@ class LoopParameters:
         Budget of the uniform-CPW mesh that sets the floor of an adaptive
         size: ``"target"`` (the default), the target of the new mesh, or
         ``"parent"``, the mesh it refines (the article's v4 code).
+    cpw_dof_fit : bool, optional
+        With ``True``, each CPW mesh built for a budget (the refinements and
+        the correction of the ``cpw`` strategy) is fitted to ``dof_tolerance``
+        of its target by :func:`fit_cpw_to_budget`, as in the article's v4
+        code, and the loop continues from the fitted :math:`C`; the attempts
+        are in the report's ``mesh_attempts``. ``False`` (the default) builds
+        one mesh with :math:`C` scaled by the root of the growth. The meshes
+        of the initial CPW phase have no budget and are never fitted.
     """
 
     tolerance: float
@@ -234,6 +329,7 @@ class LoopParameters:
     correction_target: float = 0.9
     max_dofs: int | None = None
     floor_budget: str = "target"
+    cpw_dof_fit: bool = False
 
 
 class AutomaticMeshAdaptation:
@@ -422,7 +518,7 @@ class AutomaticMeshAdaptation:
         _, triangles = read_triangulation(path)
         return self.components * count_kmv_dofs(triangles, self.degree)
 
-    def cpw_mesh(self, cpw: float) -> tuple[Path, int]:
+    def cpw_mesh(self, cpw: float, precise_name: bool = False) -> tuple[Path, int]:
         """Build (or reuse) a uniform-CPW mesh.
 
         Parameters
@@ -430,13 +526,17 @@ class AutomaticMeshAdaptation:
         cpw : float
             Cells per wavelength, :math:`h = v/(C f)` with :math:`v` the
             sizing velocity.
+        precise_name : bool, optional
+            Name the mesh by :math:`C` to 8 significant digits instead of 4,
+            so that the close :math:`C` of a budget fit do not reuse each
+            other's file. Default ``False``.
 
         Returns
         -------
         tuple
             Mesh path and its number of degrees of freedom.
         """
-        name = f"cpw_C{cpw:.4g}_s{self.parameters.seed}".replace(".", "p")
+        name = f"{_cpw_name(cpw, precise_name)}_s{self.parameters.seed}"
         path = self.output_dir / "meshes" / f"{name}.msh"
 
         def build() -> tuple[Path, int]:
@@ -468,6 +568,54 @@ class AutomaticMeshAdaptation:
             return path, self._dofs(path)
 
         return self._on_root(build)
+
+    def fitted_cpw_mesh(self, guess: float, target: int) -> tuple[Path, int, float]:
+        """Build the uniform-CPW mesh of a budget, fitting :math:`C` to it.
+
+        Parameters
+        ----------
+        guess : float
+            First cells per wavelength tried.
+        target : int
+            Target number of degrees of freedom.
+
+        Returns
+        -------
+        tuple
+            Path, degrees of freedom and cells per wavelength of the accepted
+            mesh, within ``dof_tolerance`` of ``target`` (see
+            :func:`fit_cpw_to_budget`). The attempts are recorded in the
+            report's ``mesh_attempts`` under the accepted mesh's name.
+        """
+        meshes = []
+
+        def build(cpw: float) -> int:
+            """Build the mesh of a :math:`C` and count its DOFs.
+
+            Parameters
+            ----------
+            cpw : float
+                Cells per wavelength.
+
+            Returns
+            -------
+            int
+                Degrees of freedom of the mesh.
+            """
+            path, dofs = self.cpw_mesh(cpw, precise_name=True)
+            meshes.append(path)
+            return dofs
+
+        cpw, dofs, trials = fit_cpw_to_budget(
+            target, guess, build, self.parameters.dof_tolerance, self.dimension
+        )
+        self.report.setdefault("mesh_attempts", {})[meshes[-1].name] = {
+            "target_dofs": target,
+            "dofs": [t["dofs"] for t in trials],
+            "cpw": [t["cpw"] for t in trials],
+            "meshes": [m.name for m in meshes],
+        }
+        return meshes[-1], dofs, cpw
 
     def adaptive_mesh(self, name: str, density: np.ndarray, current: Path,
                       target: int, equivalent_cpw: float) -> tuple[Path, int]:
@@ -692,7 +840,11 @@ class AutomaticMeshAdaptation:
                 iteration["next"] = {"growth": growth, "target_dofs": target}
                 self._write()
                 break
-            if self.strategy is AdaptationStrategy.CPW:
+            if self.strategy is AdaptationStrategy.CPW and p.cpw_dof_fit:
+                mesh, dofs, cpw = self.fitted_cpw_mesh(
+                    cpw * _root(target / dofs, d), target
+                )
+            elif self.strategy is AdaptationStrategy.CPW:
                 cpw *= _root(growth, d)
                 mesh, dofs = self.cpw_mesh(cpw)
             else:
@@ -708,6 +860,8 @@ class AutomaticMeshAdaptation:
                 )
             iteration["next"] = {"growth": growth, "target_dofs": target,
                                  "obtained_dofs": dofs, "mesh": mesh.name}
+            if self.strategy is AdaptationStrategy.CPW and p.cpw_dof_fit:
+                iteration["next"]["cpw"] = cpw
             self._write()
 
         final = self.report["iterations"][-1]
@@ -1045,7 +1199,10 @@ class AutomaticMeshAdaptation:
             return None
         if self.strategy is AdaptationStrategy.CPW:
             cpw = previous["cpw"] * _root(target / previous["dofs"], d)
-            mesh, dofs = self.cpw_mesh(cpw)
+            if p.cpw_dof_fit:
+                mesh, dofs, cpw = self.fitted_cpw_mesh(cpw, int(target))
+            else:
+                mesh, dofs = self.cpw_mesh(cpw)
             block["cpw"] = cpw
         else:
             name = f"{self.strategy.value}_it{len(visited) - 1}_corr_s{p.seed}"
@@ -1206,20 +1363,24 @@ class AutomaticMeshAdaptation3D(AutomaticMeshAdaptation):
         _, tetrahedra = read_tetrahedra(path)
         return count_kmv_dofs(tetrahedra, self.degree)
 
-    def cpw_mesh(self, cpw: float) -> tuple[Path, int]:
+    def cpw_mesh(self, cpw: float, precise_name: bool = False) -> tuple[Path, int]:
         """Build (or reuse) a uniform-CPW tetrahedral mesh.
 
         Parameters
         ----------
         cpw : float
             Cells per wavelength, :math:`h = v/(C f)` at each point.
+        precise_name : bool, optional
+            Name the mesh by :math:`C` to 8 significant digits instead of 4,
+            so that the close :math:`C` of a budget fit do not reuse each
+            other's file. Default ``False``.
 
         Returns
         -------
         tuple
             Mesh path and its number of degrees of freedom.
         """
-        name = f"cpw_C{cpw:.4g}".replace(".", "p")
+        name = _cpw_name(cpw, precise_name)
         path = self.output_dir / "meshes" / f"{name}.msh"
 
         def build() -> tuple[Path, int]:
