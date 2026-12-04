@@ -11,12 +11,6 @@ from .meshing_operations import MeshOps
 from ..tools.habc_tools import point_cloud_field
 from ..utils.error_management import validate_parameter
 from ..utils.utils import global_max, global_min
-from ..version_control import is_firedrake_new
-
-if is_firedrake_new() is False:
-    from firedrake.__future__ import interpolate
-
-    fire.interpolate = interpolate
 
 
 # Work from Ruben Andres Salas, Andre Luis Ferreira da Silva,
@@ -172,8 +166,9 @@ class HABCMesh(MeshOps):
 
         # Create a point cloud to get the extreme velocity values on the boundary
         ptos_bnd = mesh.coordinates.dat.data_with_halos[mask_boundary, :]
-        vel_on_boundary = point_cloud_field(mesh, ptos_bnd, initial_velocity_model,
-                                            mesh_parameters.tol).dat.data_with_halos[:]
+        vel_on_boundary = point_cloud_field(
+            mesh, ptos_bnd, initial_velocity_model, mesh_parameters.tol
+        ).dat.data_with_halos[:]
 
         # Get extreme values of the velocity on the boundary excluding free
         # surfaces, over the boundary points of every rank
@@ -342,13 +337,15 @@ class HABCMesh(MeshOps):
         )
 
         # Generating boundary data from the original domain mesh
-        wave.c_bnd_min, wave.c_bnd_max, self.coord_bnd_nodes = (
-            self.original_boundary_data(
-                wave.mesh,
-                wave.function_space,
-                wave.mesh_parameters,
-                wave.initial_velocity_model,
-            )
+        (
+            wave.c_bnd_min,
+            wave.c_bnd_max,
+            self.coord_bnd_nodes,
+        ) = self.original_boundary_data(
+            wave.mesh,
+            wave.function_space,
+            wave.mesh_parameters,
+            wave.initial_velocity_model,
         )
 
         # Setting the properties of the mesh used to solve the Eikonal equation
@@ -653,9 +650,9 @@ class HABCMesh(MeshOps):
         hyp_mesh = fire.Mesh(hyp_mesh, distribution_parameters=q)
 
         # Adjusting coordinates: Swap (x,z) -> (z,x) and apply offsets
-        hyp_mesh.coordinates.dat.data_with_halos[:, [0, 1]] = (
-            hyp_mesh.coordinates.dat.data_with_halos[:, [1, 0]]
-        )
+        hyp_mesh.coordinates.dat.data_with_halos[
+            :, [0, 1]
+        ] = hyp_mesh.coordinates.dat.data_with_halos[:, [1, 0]]
         hyp_mesh.coordinates.dat.data_with_halos[:, 0] -= Lz / 2
         hyp_mesh.coordinates.dat.data_with_halos[:, 1] += Lx / 2
 
