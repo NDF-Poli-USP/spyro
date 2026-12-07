@@ -1,0 +1,49 @@
+{
+  // GPU development container: Firedrake with the pyop3 MLIR backend (the
+  // Olender/firedrake and Olender/fiat forks), see docker/gpu/Dockerfile.
+  // The host needs the NVIDIA driver and the NVIDIA Container Toolkit.
+  "name": "spyro_gpu (Firedrake mlir-gpu fork)",
+  "build": {
+    "dockerfile": "../../docker/gpu/Dockerfile",
+    "context": "../../docker/gpu",
+    "target": "spyro_gpu_development",
+    "args": {
+      // Parallel compile jobs for LLVM and PETSc. Lower LLVM_LINK_JOBS if the
+      // build runs out of memory.
+      "JOBS": "16",
+      "LLVM_LINK_JOBS": "2"
+    }
+  },
+  // --gpus all gives the container the GPU and the driver libraries. MPI runs
+  // need more shared memory than Docker's default 64 MB.
+  "runArgs": ["--gpus=all", "--shm-size=2g"],
+  "mounts": [
+    // pyop3 caches the compiled GPU kernels in ~/.cache; compiling them takes
+    // minutes, so the cache survives container rebuilds.
+    "source=spyro-gpu-cache,target=/root/.cache,type=volume",
+    // The editable checkouts of Firedrake (pyop3, tsfc), FIAT (finat, gem),
+    // UFL, loopy and pyadjoint. The volume keeps your changes to them when
+    // the container is rebuilt. Docker fills it from the image the first
+    // time; it is not updated when the image changes (e.g. a new
+    // FIREDRAKE_REF), so remove it then (docker volume rm) to get the image's
+    // checkouts, or update the checkouts with git.
+    "source=spyro-gpu-src-${devcontainerId},target=/opt/src,type=volume"
+  ],
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "python.defaultInterpreterPath": "/opt/firedrake-venv/bin/python"
+      },
+      "extensions": [
+        "ms-python.python",
+        "github.vscode-pull-request-github",
+        "ms-toolsai.jupyter"
+      ]
+    }
+  },
+  // spyro's dependencies are installed in the image; --no-deps keeps pip from
+  // changing the Firedrake stack.
+  "postCreateCommand": "python3 -m pip install --no-deps -e .",
+  "remoteUser": "root"
+}

@@ -99,7 +99,10 @@ git clone https://github.com/NDF-Poli-USP/spyro.git
 python -m pip install -e "spyro/[dev]"
 ```
 
-This development extra installs the testing, profiling, and mesh generation packages including pytest, pytest-cov, pyinstrument, memory-profiler, SeismicMesh, and PakMsh.
+This development extra installs the testing, profiling, and mesh generation packages including pytest, pytest-cov, pyinstrument, memory-profiler, and SeismicMesh. PakMsh is not part of it, because it cannot be built in the GPU image; the release Docker image (`docker/Dockerfile`) installs it, and outside Docker you can install it with:
+```
+python -m pip install "pakmsh[examples] @ git+https://github.com/NDF-Poli-USP/PakMsh.git"
+```
 
 For a minimal install without those extras, use:
 ```
