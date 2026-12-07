@@ -1,8 +1,10 @@
 {
+  // Firedrake main built from source with an editable FIAT, see
+  // docker/main/Dockerfile.
   "name": "spyro_dev (Firedrake main, editable FIAT)",
   "build": {
-    "dockerfile": "../docker/Dockerfile",
-    "context": "../docker",
+    "dockerfile": "../../docker/main/Dockerfile",
+    "context": "../../docker/main",
     "target": "spyro_development",
     "args": {
       // FIAT to install in editable mode at /opt/fiat. Point these at your
