@@ -41,3 +41,15 @@ cd shared/spyro/
 python3 -m pytest tests/on_one_core/
 mpiexec -n 6 python3 -m pytest tests/parallel/
 ````
+
+### GPU image
+
+The host needs the NVIDIA driver and the NVIDIA Container Toolkit. The first build takes 1.5–3 hours, mostly to build LLVM:
+````
+docker build -t spyro-gpu -f docker/gpu/Dockerfile --target spyro_gpu_development docker/gpu
+docker run --rm -it --gpus all --shm-size=2g -v $PWD:/workspace spyro-gpu
+````
+
+Inside the container, install spyro with `python3 -m pip install --no-deps -e .`, so that pip does not change the Firedrake stack.
+
+PETSc is built with SLEPc, and slepc4py is installed, following the SLEPc section of Firedrake's installation instructions; spyro's modal solver needs them. The `SLEPC_VERSION` build argument sets the SLEPc release, which must match the PETSc release (`PETSC_VERSION`).
