@@ -83,6 +83,8 @@ docker run --rm -it --gpus all --shm-size=2g -v $PWD:/workspace spyro-gpu
 
 Inside the container, install spyro with `python3 -m pip install --no-deps -e .`, so that pip does not change the Firedrake stack.
 
+PETSc is built with SLEPc, and slepc4py is installed, following the SLEPc section of Firedrake's installation instructions; spyro's modal solver needs them. The `SLEPC_VERSION` build argument sets the SLEPc release, which must match the PETSc release (`PETSC_VERSION`).
+
 ### Development and testing
 
 Clone the repository, build one of the development images (see above), and start a container with your checkout mounted:

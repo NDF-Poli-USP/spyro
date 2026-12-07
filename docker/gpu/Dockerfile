@@ -16,7 +16,7 @@
 #   base                     CUDA 13.0.2 devel image + system packages
 #   llvm                     builds mlir-opt, mlir-translate, clang and the MLIR
 #                            CUDA runtime (only /opt/llvm is kept)
-#   firedrake_gpu            PETSc with CUDA, and a developer install of
+#   firedrake_gpu            PETSc with CUDA and SLEPc, and a developer install of
 #                            Firedrake (incl. pyop3, tsfc) with editable
 #                            checkouts of pyadjoint, loopy, FIAT (incl. finat,
 #                            gem) and UFL in /opt/src
@@ -39,6 +39,8 @@
 #                     trees of the sources in firedrake-gpu.sif, so the build
 #                     fails if the forks no longer match the image. Set them to
 #                     "" to skip the check (e.g. for another branch).
+#   SLEPC_VERSION     SLEPc release built by PETSc's configure, and the
+#                     slepc4py version; it must match PETSC_VERSION.
 #   JOBS, LLVM_LINK_JOBS
 #                     Parallel compile jobs, and parallel LLVM link jobs (each
 #                     link can use several GB of memory).
@@ -119,6 +121,7 @@ FROM base AS firedrake_gpu
 
 ARG CUDA_ARCHS=86,89,90
 ARG PETSC_VERSION=v3.25.0
+ARG SLEPC_VERSION=3.25.0
 ARG JOBS=8
 
 COPY --from=llvm /opt/llvm /opt/llvm
@@ -133,7 +136,10 @@ ENV PATH=${VIRTUAL_ENV}/bin:/opt/llvm/bin:${PETSC_DIR}/${PETSC_ARCH}/bin:/usr/lo
 # PETSc with CUDA, MPICH and HDF5, configured as in firedrake-gpu.sif rather
 # than with firedrake-configure (whose CUDA configuration uses the system
 # OpenMPI). The Fortran compiler gives MPICH the Fortran bindings that
-# libsupermesh needs.
+# libsupermesh needs. SLEPc (used by spyro's modal solver) is added as in
+# "Optional dependencies > SLEPc" of Firedrake's installation instructions:
+# `--download-slepc`, with the SLEPc release given explicitly, because PETSc
+# v3.25.0 would otherwise download a pre-3.25 SLEPc commit.
 RUN . /opt/build-env.sh \
     && git clone --depth 1 --branch ${PETSC_VERSION} https://gitlab.com/petsc/petsc.git ${PETSC_DIR} \
     && cd ${PETSC_DIR} \
@@ -145,10 +151,14 @@ RUN . /opt/build-env.sh \
         --with-precision=double --with-scalar-type=real \
         --download-mpich --download-f2cblaslapack --download-hdf5 \
         --download-metis --download-parmetis --download-ptscotch \
+        --download-slepc --download-slepc-commit=v${SLEPC_VERSION} \
         --with-make-np=${JOBS} \
         || { cat configure.log; exit 1; } \
     && make PETSC_DIR=${PETSC_DIR} PETSC_ARCH=${PETSC_ARCH} all \
     && rm -rf ${PETSC_DIR}/${PETSC_ARCH}/obj ${PETSC_DIR}/${PETSC_ARCH}/externalpackages
+
+# "Set SLEPC_DIR" (Optional dependencies > SLEPc).
+ENV SLEPC_DIR=${PETSC_DIR}/${PETSC_ARCH}
 
 # From here on Firedrake's "Developer install" is followed; see
 # docs/source/install.rst in /opt/src/firedrake.
@@ -224,11 +234,15 @@ RUN . /opt/build-env.sh \
     && pip install --no-cache-dir -r /opt/src/firedrake/requirements-build.txt \
         firedrake-rtree==2026.2.0
 
-# "Install Firedrake in editable mode without build isolation".
+# "Install Firedrake in editable mode without build isolation", with the
+# `slepc` optional dependency (Optional dependencies > SLEPc). The fork has
+# its `slepc` extra commented out ("TODO RELEASE"), so slepc4py, which that
+# extra would install, is named here instead. Without build isolation it is
+# built against the SLEPc of SLEPC_DIR and the petsc4py installed above.
 RUN . /opt/build-env.sh \
     && export CC=mpicc CXX=mpicxx MPICC=mpicc \
     && pip install --no-cache-dir --no-build-isolation --no-binary h5py \
-        --editable '/opt/src/firedrake[check,docs]'
+        --editable '/opt/src/firedrake[check,docs]' slepc4py==${SLEPC_VERSION}
 
 # The GPU backend of pyop3 imports CuPy and xDSL, which the Firedrake fork does
 # not list as dependencies. They are pinned to the versions of
@@ -263,6 +277,7 @@ RUN . /opt/build-env.sh \
     && export HOME=$(mktemp -d) && cd /tmp \
     && pip list --editable \
     && python -c "import firedrake, pyop3, cupy, xdsl; print('imports ok')" \
+    && python -c "from slepc4py import SLEPc; v = '.'.join(map(str, SLEPc.Sys.getVersion())); print('SLEPc', v); assert v == '${SLEPC_VERSION}'" \
     && python -c "import pyop3.axis_tree._tree_cy as m; assert hasattr(m, 'set_section_dofs')" \
     && python -c "import numpy, gem; assert not gem.Literal(1, dtype=numpy.int32).is_equal(gem.Literal(1.0))" \
     && grep -q "@on_host" /opt/src/firedrake/firedrake/mesh.py \
