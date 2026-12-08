@@ -20,7 +20,8 @@ from .changing_coordinates import (
 )
 
 import numpy as np
-import pyop3 as op3
+
+from ..version_control import HOST_DEVICE
 
 
 class Delta_projector:
@@ -155,7 +156,7 @@ class Delta_projector:
         if values.ndim == 3:
             tabulations = tabulations[:, :, None]
         readings = (tabulations * values).sum(axis=1)
-        return list(op3.HOST_DEVICE.asarray(readings))
+        return list(HOST_DEVICE.asarray(readings))
 
     def new_at(self, udat, receiver_id):
         """Evaluate a receiver value by receiver ID.
