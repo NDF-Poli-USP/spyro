@@ -2,7 +2,6 @@ from abc import abstractmethod, ABCMeta
 from functools import cached_property
 import warnings
 import firedrake as fire
-import pyop3 as op3
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 
 from .time_integration_central_difference import \
@@ -10,7 +9,6 @@ from .time_integration_central_difference import \
 from ..domains.quadrature import quadrature_rules
 from ..domains.space import check_function_space_type, create_function_space
 from ..io import Model_parameters
-from ..io.dictionaryio import Device
 from ..io import material_properties_io
 from ..io.parallelism_wrappers import ensemble_propagator
 from ..io.simulation_logger import SimulationLogger
@@ -20,6 +18,12 @@ from .solver_parameters import get_default_parameters_for_method
 from ..utils import eval_functions_to_ufl
 from ..utils.physical_parameters import PhysicalParameters
 from ..utils.error_management import validate_enum
+from ..version_control import (
+    HOST_DEVICE,
+    ComputeDevice,
+    get_compute_device,
+    offloading,
+)
 from ..utils.typing import (AdjointType, FunctionalEvaluationMode, AbsorbingBCsType,
                             LayerShapeType, WaveType)
 from .modal.modal_sol import Modal_Solver
@@ -314,17 +318,15 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         self.building_mesh_derived_parameters()
 
     @cached_property
-    def compute_device(self) -> op3.device.Device:
-        """The pyop3 device that runs the forward solve.
+    def compute_device(self) -> ComputeDevice:
+        """The device that runs the forward solve.
 
         Returns
         -------
-        pyop3.device.Device
+        ComputeDevice
             A CUDA device when ``device`` is ``"gpu"``, and the host otherwise.
         """
-        if self.device == Device.GPU.value:
-            return op3.CUDAGPU()
-        return op3.HOST_DEVICE
+        return get_compute_device(self.device)
 
     @property
     def form_compiler_parameters(self) -> dict | None:
@@ -336,7 +338,7 @@ class Wave(Model_parameters, metaclass=ABCMeta):
             ``{"backend": "gem"}`` on a CUDA device, so that the solver forms are
             compiled to CUDA kernels, and ``None`` on the host.
         """
-        if self.compute_device is op3.HOST_DEVICE:
+        if self.compute_device is HOST_DEVICE:
             return None
         return {"backend": "gem"}
 
@@ -689,7 +691,7 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         if source_nums is None:
             source_nums = [0]
         self.current_sources = source_nums
-        with op3.offloading(self.compute_device):
+        with offloading(self.compute_device):
             _forward_time_integrator(self, source_nums)
 
     def _update_time_discretization(self) -> None:
