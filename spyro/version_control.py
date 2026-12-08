@@ -7,7 +7,6 @@ This is the only spyro module that imports ``pyop3``; the rest of spyro imports
 """
 
 import contextlib
-from collections.abc import Iterator
 from functools import cache
 from importlib.metadata import version
 from importlib.util import find_spec
@@ -52,22 +51,6 @@ def is_firedrake_pyop3() -> bool:
     return find_spec("pyop3") is not None
 
 
-@cache
-def has_firedrake_gpu_backend() -> bool:
-    """Check whether the installed Firedrake can compile forms to CUDA kernels.
-
-    Firedrake ``main`` has the pyop3 offloading API but cannot compile kernels
-    for a GPU. Only the pyop3 fork with the MLIR backend can, and it is
-    recognised by its ``pyop3.compile.mlir`` module.
-
-    Returns
-    -------
-    bool
-        True when Firedrake is built on pyop3 and has the MLIR GPU backend.
-    """
-    return is_firedrake_pyop3() and find_spec("pyop3.compile.mlir") is not None
-
-
 class _NumpyHostDevice:
     """Stand-in for ``pyop3.HOST_DEVICE`` on Firedrake built on PyOP2.
 
@@ -97,22 +80,8 @@ if is_firedrake_pyop3():
 else:
     ComputeDevice = _NumpyHostDevice
     HOST_DEVICE = _NumpyHostDevice()
-
-    @contextlib.contextmanager
-    def offloading(device: _NumpyHostDevice) -> Iterator[None]:
-        """Do nothing: Firedrake built on PyOP2 always runs on the host.
-
-        Parameters
-        ----------
-        device : _NumpyHostDevice
-            The device to run on; with PyOP2 it is always :data:`HOST_DEVICE`.
-
-        Yields
-        ------
-        None
-            Control returns to the caller, which runs on the host.
-        """
-        yield
+    # PyOP2 always runs on the host, so offloading to a device does nothing.
+    offloading = contextlib.nullcontext
 
 
 def get_compute_device(device: str) -> ComputeDevice:
@@ -121,7 +90,7 @@ def get_compute_device(device: str) -> ComputeDevice:
     Parameters
     ----------
     device : str
-        ``"cpu"`` or ``"gpu"``.
+        ``"cpu"`` or ``"gpu"``, as validated by ``Read_options``.
 
     Returns
     -------
@@ -131,14 +100,17 @@ def get_compute_device(device: str) -> ComputeDevice:
     Raises
     ------
     ValueError
-        If ``device`` is not ``"cpu"`` or ``"gpu"``, or if it is ``"gpu"`` and
-        the installed Firedrake has no GPU backend.
+        If ``device`` is ``"gpu"`` and the installed Firedrake has no GPU backend.
+
+    Notes
+    -----
+    Firedrake ``main`` has the pyop3 offloading API but cannot compile kernels
+    for a GPU. Only the pyop3 fork with the MLIR backend can, and it is
+    recognised by its ``pyop3.compile.mlir`` module.
     """
     if device == "cpu":
         return HOST_DEVICE
-    if device != "gpu":
-        raise ValueError(f"device must be 'cpu' or 'gpu', not {device!r}.")
-    if not has_firedrake_gpu_backend():
+    if not is_firedrake_pyop3() or find_spec("pyop3.compile.mlir") is None:
         variant = "pyop3" if is_firedrake_pyop3() else "PyOP2"
         raise ValueError(
             f"device='gpu' needs Firedrake with the pyop3 MLIR GPU backend, but "
