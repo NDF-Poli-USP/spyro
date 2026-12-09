@@ -8,6 +8,7 @@ from ..domains.space import create_function_space
 from ..domains.quadrature import quadrature_rules
 from ..receivers.Receivers import Receivers
 from ..io.segy_io import read_segy_velocity_model
+from ..version_control import boundary_facet_markers, offloading
 from spyro.solvers.elastic_wave.tensor_computation import (
     C_isotropic_tensor,
     C_tti_tensor,
@@ -20,9 +21,39 @@ from spyro.solvers.elastic_wave.tensor_computation import (
 
 
 def _extract_interface_markers(parent_mesh, child_mesh):
-    parent_exterior = {int(m) for m in parent_mesh.exterior_facets.unique_markers}
-    child_exterior = {int(m) for m in child_mesh.exterior_facets.unique_markers}
+    parent_exterior = {int(m) for m in boundary_facet_markers(parent_mesh)}
+    child_exterior = {int(m) for m in boundary_facet_markers(child_mesh)}
     return tuple(sorted(child_exterior - parent_exterior))
+
+
+def _sample_receivers(
+    receivers: Receivers, field: fire.Function, missing: float | np.ndarray
+) -> list:
+    """Evaluate a field at the receivers, marking receivers off this rank.
+
+    Parameters
+    ----------
+    receivers : Receivers
+        The receivers located in the function space of ``field``.
+    field : firedrake.Function
+        The field to evaluate, on the fluid or on the solid submesh.
+    missing : float or numpy.ndarray
+        The value given to receivers that are not on this rank.
+
+    Returns
+    -------
+    list
+        One value per receiver: a float for a scalar field and an array for a
+        vector field.
+    """
+    data = field.dat.data_ro_with_halos
+    if data.shape[0] == 0:
+        return [missing] * receivers.number_of_points
+    values = receivers.interpolate(data)
+    return [
+        missing if receivers.is_local[rid] is None else value
+        for rid, value in enumerate(values)
+    ]
 
 
 class AcousticElasticWave(Wave):
@@ -192,7 +223,7 @@ class AcousticElasticWave(Wave):
     def _print_boundary_info(self):
         for name, submesh in [("fluid", self.submesh_fluid),
                                ("solid", self.submesh_solid)]:
-            markers = submesh.exterior_facets.unique_markers.tolist()
+            markers = boundary_facet_markers(submesh).tolist()
             ext_markers = [m for m in markers if m != self.interface_id]
             x = fire.SpatialCoordinate(submesh)
             for m in ext_markers:
@@ -378,7 +409,8 @@ class AcousticElasticWave(Wave):
             self._build_memory_variables()
         self.c = c_fluid
 
-        construct_acoustic_elastic(self)
+        with offloading(self.compute_device):
+            construct_acoustic_elastic(self)
 
         self.gradP_space = fire.VectorFunctionSpace(
             self.submesh_fluid, "CG", self.degree
@@ -511,24 +543,12 @@ class AcousticElasticWave(Wave):
 
     @override
     def get_forward_solution_receivers(self):
-        data = self.X_n.sub(0).dat.data_ro_with_halos[:]
-        values = []
-        for rid in range(self.receivers.number_of_points):
-            if self.receivers.is_local[rid] is None or data.shape[0] == 0:
-                values.append(-99999.0)
-            else:
-                values.append(self.receivers.new_at(data, rid))
-        return values
+        return _sample_receivers(self.receivers, self.X_n.sub(0), -99999.0)
 
     def _sample_solid_receivers(self):
-        data = self.X_n.sub(1).dat.data_ro_with_halos[:]
-        values = []
-        for rid in range(self.solid_receivers.number_of_points):
-            if self.solid_receivers.is_local[rid] is None or data.shape[0] == 0:
-                values.append(np.full(self.dimension, -99999.0))
-            else:
-                values.append(self.solid_receivers.new_at(data, rid))
-        return values
+        return _sample_receivers(
+            self.solid_receivers, self.X_n.sub(1), np.full(self.dimension, -99999.0)
+        )
 
     def _record_fluid_displacement_from_pressure(self):
         self.gradP_function.interpolate(fire.grad(self.X_np1.sub(0)))

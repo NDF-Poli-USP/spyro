@@ -89,7 +89,11 @@ class Sources(Delta_projector):
         self.number_of_points = wave.number_of_sources
         self.amplitude = wave.amplitude
         self.is_local = [0] * self.number_of_points
-        self.current_sources = None
+        self._current_sources = None
+        self._source_nodes = None
+        self._source_weights = None
+        self._device_source_nodes = None
+        self._device_source_weights = None
         self.source_measure = None
         if wave.analysis == "transient":
             self.update_wavelet(wave)
@@ -97,6 +101,66 @@ class Sources(Delta_projector):
             self.build_maps(order=0)
         else:
             self.build_maps(order=1)
+
+    @property
+    def current_sources(self) -> list[int] | None:
+        """The IDs of the sources that are applied, or ``None``.
+
+        Returns
+        -------
+        list of int or None
+            The IDs of the applied sources.
+        """
+        return self._current_sources
+
+    @current_sources.setter
+    def current_sources(self, source_ids: list[int] | None) -> None:
+        """Set the applied sources and cache their nodes and weights.
+
+        Parameters
+        ----------
+        source_ids : list of int or None
+            The IDs of the sources to apply.
+        """
+        self._current_sources = source_ids
+        if source_ids is None or self.use_vertex_only_mesh:
+            self._source_nodes = None
+            self._source_weights = None
+            self._device_source_nodes = None
+            self._device_source_weights = None
+        else:
+            self._source_nodes, self._source_weights = self._source_nodes_and_weights()
+            self._device_source_nodes = self.compute_device.asarray(self._source_nodes)
+            self._device_source_weights = self.compute_device.asarray(
+                self._source_weights
+            )
+
+    def _source_nodes_and_weights(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return the nodes and weights of the current sources on this rank.
+
+        Returns
+        -------
+        node_indices : numpy.ndarray
+            The nodes of the cells that contain a current source.
+        weights : numpy.ndarray
+            The amplitude times the tabulation of the source at each node.
+        """
+        node_indices, weights = [], []
+        for source_id in range(self.number_of_points):
+            # A local source can sit in cell 0, so only None means non-local
+            if (
+                self.is_local[source_id] is not None
+                and source_id in self.current_sources
+            ):
+                for i in range(len(self.cellNodeMaps[source_id])):
+                    node_indices.append(int(self.cellNodeMaps[source_id][i]))
+                    weights.append(
+                        np.dot(self.amplitude, self.cell_tabulations[source_id][i])
+                    )
+        return (
+            np.asarray(node_indices, dtype=np.int64),
+            np.asarray(weights, dtype=float),
+        )
 
     def update_wavelet(self, wave):
         """Update the cached wavelet from the current wave settings."""
@@ -238,16 +302,19 @@ class Sources(Delta_projector):
         ):
             target = rhs_forcing.sub(0)
 
-        for source_id in range(self.number_of_points):
-            if self.is_local[source_id] and source_id in self.current_sources:
-                for i in range(len(self.cellNodeMaps[source_id])):
-                    target.dat.data_with_halos[int(self.cellNodeMaps[source_id][i])] = (
-                        self.wavelet[step]
-                        * np.dot(self.amplitude, self.cell_tabulations[source_id][i])
-                    )
+        # Accessing the data marks it as modified, also on ranks without a
+        # source, so that the halo exchange stays collective.
+        data = target.dat.data_with_halos
+        if self._source_nodes.size > 0:
+            # During a forward solve the data is on the compute device.
+            if isinstance(data, np.ndarray):
+                nodes, weights = self._source_nodes, self._source_weights
             else:
-                for i in range(len(self.cellNodeMaps[source_id])):
-                    tmp = target.dat.data_with_halos  # noqa: F841
+                nodes = self._device_source_nodes
+                weights = self._device_source_weights
+            if data.ndim > weights.ndim:
+                weights = weights[:, None]
+            data[nodes] = self.wavelet[step] * weights
 
         return rhs_forcing
 

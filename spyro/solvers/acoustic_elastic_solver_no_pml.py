@@ -4,6 +4,7 @@ from firedrake import *
 from spyro.solvers.acoustic_solver_construction_no_pml import build_acoustic_form
 from spyro.solvers.elastic_wave.forms import build_elastic_form
 from spyro.solvers.elastic_wave.local_abc import local_abc_form
+from spyro.version_control import boundary_facet_markers
 
 import numpy as np
 import ufl
@@ -14,7 +15,7 @@ def _drop_missing_facets(form):
     for itg in form.integrals():
         sid = itg.subdomain_id()
         if itg.integral_type() == "exterior_facet" and not isinstance(sid, str):
-            markers = set(itg.ufl_domain().exterior_facets.unique_markers.tolist())
+            markers = set(boundary_facet_markers(itg.ufl_domain()).tolist())
             if not set(np.atleast_1d(sid).tolist()) <= markers:
                 continue
         kept.append(itg)
@@ -188,6 +189,7 @@ def construct_acoustic_elastic(Wave_obj):
         solid_rhs,
         Wave_obj.X_np1.sub(1),
         constant_jacobian=True,
+        form_compiler_parameters=Wave_obj.form_compiler_parameters,
     )
 
     Wave_obj.solid_solver = LinearVariationalSolver(
@@ -231,6 +233,7 @@ def construct_acoustic_elastic(Wave_obj):
         fluid_rhs + Wave_obj.source_function_fluid,
         Wave_obj.X_np1.sub(0),
         constant_jacobian=True,
+        form_compiler_parameters=Wave_obj.form_compiler_parameters,
     )
 
     Wave_obj.fluid_solver = LinearVariationalSolver(

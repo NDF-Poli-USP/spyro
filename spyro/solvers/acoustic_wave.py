@@ -15,6 +15,7 @@ from .backward_time_integration import (
     backward_wave_propagator,
 )
 from ..domains.space import create_function_space
+from ..version_control import offloading
 from ..utils.typing import (
     AcousticMaterialParameter,
     AdjointType,
@@ -84,7 +85,8 @@ class AcousticWave(Wave):
             self.X_nm1 = None
             construct_solver_or_matrix_with_pml(self)
         else:
-            construct_solver_or_matrix_no_pml(self)
+            with offloading(self.compute_device):
+                construct_solver_or_matrix_no_pml(self)
 
         self.acoustic_energy = acoustic_energy(self)
 

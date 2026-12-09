@@ -1,4 +1,5 @@
 from abc import abstractmethod, ABCMeta
+from functools import cached_property
 import warnings
 import firedrake as fire
 from spyro.mpi.spyro_mpi import SpyroEnsemble
@@ -21,6 +22,12 @@ from ..utils.typing import (AdjointType, FunctionalEvaluationMode, AbsorbingBCsT
                             LayerShapeType, WaveType)
 from .modal.modal_sol import Modal_Solver
 from .automatic_differentiation_solver import AutomatedAdjoint
+from ..version_control import (
+    HOST_DEVICE,
+    ComputeDevice,
+    get_compute_device,
+    offloading,
+)
 
 
 fire.set_log_level(fire.ERROR)
@@ -307,6 +314,31 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         self.mesh = self.get_mesh()
         self._physical_parameters = PhysicalParameters()
         self.building_mesh_derived_parameters()
+
+    @cached_property
+    def compute_device(self) -> ComputeDevice:
+        """The device that runs the forward solve.
+
+        Returns
+        -------
+        ComputeDevice
+            A CUDA device when ``device`` is ``"gpu"``, and the host otherwise.
+        """
+        return get_compute_device(self.device)
+
+    @property
+    def form_compiler_parameters(self) -> dict | None:
+        """Form compiler parameters for the forward solver.
+
+        Returns
+        -------
+        dict or None
+            ``{"backend": "gem"}`` on a CUDA device, so that the solver forms are
+            compiled to CUDA kernels, and ``None`` on the host.
+        """
+        if self.compute_device is HOST_DEVICE:
+            return None
+        return {"backend": "gem"}
 
     def set_solver_parameters(self, parameters=None):
         """
@@ -604,7 +636,8 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         if source_nums is None:
             source_nums = [0]
         self.current_sources = source_nums
-        _forward_time_integrator(self, source_nums)
+        with offloading(self.compute_device):
+            _forward_time_integrator(self, source_nums)
 
     def get_dt(self):
         return self._dt
