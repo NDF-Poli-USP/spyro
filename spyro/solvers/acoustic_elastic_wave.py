@@ -1,5 +1,6 @@
 import firedrake as fire
 import numpy as np
+import ufl
 
 from .wave import Wave
 from .acoustic_elastic_solver_no_pml import construct_acoustic_elastic, voigt_strain
@@ -8,7 +9,7 @@ from ..domains.space import create_function_space
 from ..domains.quadrature import quadrature_rules
 from ..receivers.Receivers import Receivers
 from ..io.segy_io import read_segy_velocity_model
-from ..version_control import boundary_facet_markers, offloading
+from ..version_control import HOST_DEVICE, boundary_facet_markers, offloading
 from spyro.solvers.elastic_wave.tensor_computation import (
     C_isotropic_tensor,
     C_tti_tensor,
@@ -24,6 +25,26 @@ def _extract_interface_markers(parent_mesh, child_mesh):
     parent_exterior = {int(m) for m in boundary_facet_markers(parent_mesh)}
     child_exterior = {int(m) for m in boundary_facet_markers(child_mesh)}
     return tuple(sorted(child_exterior - parent_exterior))
+
+
+def _assemble_on_host(form: ufl.Form, tensor: fire.Cofunction) -> None:
+    """Assemble an interface coupling term on the host.
+
+    Parameters
+    ----------
+    form : ufl.Form
+        A linear form over the fluid-solid interface.
+    tensor : firedrake.Cofunction
+        The cofunction that the form is assembled into.
+
+    Notes
+    -----
+    The interface integrals couple the fluid and the solid submeshes, and the
+    GPU form compiler cannot generate kernels for them yet. They are assembled
+    on the host also when the solvers run on the GPU.
+    """
+    with offloading(HOST_DEVICE):
+        fire.assemble(form, tensor=tensor)
 
 
 def _sample_receivers(
@@ -67,6 +88,12 @@ class AcousticElasticWave(Wave):
         self.fluid_displacement_history = []
         self._vf_normal = None
         self._uf_normal = None
+        # Interface coupling terms and the right-hand sides they are assembled
+        # into every time step, set by construct_acoustic_elastic.
+        self.solid_interface_form = None
+        self.solid_interface_rhs = None
+        self.fluid_interface_form = None
+        self.fluid_interface_rhs = None
 
         super().__init__(dictionary, comm=comm)
         self.wave_type = WaveType.NONE
@@ -538,7 +565,10 @@ class AcousticElasticWave(Wave):
             self._record_fluid_displacement_from_pressure()
 
         self.source_function_fluid.assign(self.source_function.sub(0))
+        _assemble_on_host(self.solid_interface_form, self.solid_interface_rhs)
         self.solid_solver.solve()
+        # The fluid interface term uses the solid displacement just computed.
+        _assemble_on_host(self.fluid_interface_form, self.fluid_interface_rhs)
         self.fluid_solver.solve()
 
     @override
