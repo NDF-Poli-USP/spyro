@@ -43,6 +43,7 @@ from spyro.solvers.acoustic_elastic_wave import AcousticElasticWave
 from spyro.solvers.acoustic_solver_construction_no_pml import velocity_fluid
 from spyro.utils.utils import communicate
 from spyro.io.segy_io import create_segy_from_grid
+from spyro.version_control import boundary_facet_markers
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
@@ -63,6 +64,13 @@ ANISOTROPY_TYPE = "exact"
 RHEOLOGY = "elastic"
 
 RESULTS_DIR = Path("results")
+
+# Device of the forward solve, "cpu" or "gpu" ("gpu" needs the Firedrake GPU
+# image, e.g. on dgx01), and the number of threads of the 3D Gmsh mesher. Both
+# are read from the environment, so the same script runs everywhere:
+#     SPYRO_DEVICE=gpu SPYRO_GMSH_THREADS=16 python3 fluid_solid_coupled_forward.py
+DEVICE = os.environ.get("SPYRO_DEVICE", "cpu")
+GMSH_NUM_THREADS = int(os.environ.get("SPYRO_GMSH_THREADS", "1"))
 
 # Figures are saved once per format. Vector formats ("svg", "pdf") keep axes
 # and text sharp at any zoom; the dense mesh/model drawings inside them are
@@ -651,6 +659,7 @@ def mesh_dictionary(case, mesh_prefix):
             "winslow_iterations": 2000,
             "vp_water": vp_water,
             "water_search_value": vp_water,
+            "gmsh_num_threads": GMSH_NUM_THREADS,
         }
     )
     if case["dimension"] == 2:
@@ -702,6 +711,7 @@ def build_dictionary(case, medium, anisotropy_type, rheology, mesh_prefix, run_p
             "variant": "lumped",
             "degree": case["degree"],
             "dimension": case["dimension"],
+            "device": DEVICE,
         },
         "parallelism": {"type": "automatic"},
         "mesh": mesh_dictionary(case, mesh_prefix),
@@ -777,9 +787,9 @@ def build_dictionary(case, medium, anisotropy_type, rheology, mesh_prefix, run_p
 def check_interface(wave, case):
     """Print submesh markers, cells on the wrong side and the interface size."""
     print("Fluid exterior facet markers:",
-          wave.scalar_function_space.mesh().exterior_facets.unique_markers)
+          boundary_facet_markers(wave.scalar_function_space.mesh()))
     print("Solid exterior facet markers:",
-          wave.vector_function_space.mesh().exterior_facets.unique_markers)
+          boundary_facet_markers(wave.vector_function_space.mesh()))
     for name, sub in (("fluid", wave.submesh_fluid), ("solid", wave.submesh_solid)):
         V = fire.VectorFunctionSpace(sub, "DG", 0)
         c = fire.Function(V).interpolate(fire.SpatialCoordinate(sub)).dat.data_ro
