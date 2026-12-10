@@ -56,6 +56,33 @@ def _sample_receivers(
     ]
 
 
+def _assign_by_subfunction(target: fire.Function, source: fire.Function) -> None:
+    """Copy ``source`` into ``target`` one subfunction at a time.
+
+    Parameters
+    ----------
+    target : firedrake.Function
+        The mixed function that receives the values.
+    source : firedrake.Function
+        The mixed function whose values are copied.
+
+    Returns
+    -------
+    None
+        ``target`` is updated in place.
+
+    Notes
+    -----
+    On GPU, ``Function.assign`` on a mixed function is much slower than one
+    ``assign`` per subfunction. Each subfunction ``assign`` is still a
+    Firedrake ``assign``, so it is recorded by pyadjoint when annotating.
+    """
+    for target_sub, source_sub in zip(
+        target.subfunctions, source.subfunctions, strict=True
+    ):
+        target_sub.assign(source_sub)
+
+
 class AcousticElasticWave(Wave):
     """Acoplamento fluido-sólido (formulação P - u_s)."""
 
@@ -467,7 +494,7 @@ class AcousticElasticWave(Wave):
 
     @override
     def _set_vstate(self, vstate):
-        self.X_n.assign(vstate)
+        _assign_by_subfunction(self.X_n, vstate)
 
     @override
     def _get_prev_vstate(self):
@@ -475,7 +502,7 @@ class AcousticElasticWave(Wave):
 
     @override
     def _set_prev_vstate(self, vstate):
-        self.X_nm1.assign(vstate)
+        _assign_by_subfunction(self.X_nm1, vstate)
 
     @override
     def _get_next_vstate(self):
@@ -483,7 +510,7 @@ class AcousticElasticWave(Wave):
 
     @override
     def _set_next_vstate(self, vstate):
-        self.X_np1.assign(vstate)
+        _assign_by_subfunction(self.X_np1, vstate)
 
     @override
     def get_function(self):
