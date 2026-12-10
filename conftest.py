@@ -73,11 +73,11 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers",
-        "older_firedrake: mark test as only compatible with Firedrake 2026.4",
+        "older_firedrake: mark test as only compatible with older firedrake versions",
     )
     config.addinivalue_line(
         "markers",
-        "newer_firedrake: mark test as only compatible with Firedrake 2026.10",
+        "newer_firedrake: mark test as only compatible with newer firedrake versions",
     )
 
 

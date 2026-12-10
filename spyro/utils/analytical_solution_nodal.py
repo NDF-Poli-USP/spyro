@@ -55,7 +55,7 @@ def nodal_homogeneous_analytical(
         dt=dt,
         final_time=extended_final_time,
         frequency=frequency,
-        delay=delay,
+        delay=delay - dt,
         delay_type=delay_type,
     )
 
@@ -666,4 +666,6 @@ def analytical_force_source_2d(
         displacement_spectrum,
         n=extended_num_t,
     )
-    return displacement[:num_t]
+    shifted_replacement = displacement[1:num_t + 1]
+
+    return shifted_replacement
