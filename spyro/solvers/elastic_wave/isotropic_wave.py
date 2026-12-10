@@ -28,6 +28,7 @@ from ...utils.typing import (
     RieszMapType,
 )
 from ...domains.space import create_function_space
+from ...version_control import offloading
 
 
 PHYSICAL_PARAMETERIZATION = {
@@ -451,7 +452,8 @@ class IsotropicWave(ElasticWave):
         self.parse_volumetric_forces()
 
         if self.abc_type in [AbsorbingBCsType.NRBC, AbsorbingBCsType.NOABCS]:
-            isotropic_elastic_without_pml(self)
+            with offloading(self.compute_device):
+                isotropic_elastic_without_pml(self)
         elif self.abc_type == AbsorbingBCsType.PML:
             isotropic_elastic_with_pml(self)
 
