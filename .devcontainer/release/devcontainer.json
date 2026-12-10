@@ -1,0 +1,30 @@
+{
+  // Firedrake release image (firedrakeproject/firedrake), see docker/Dockerfile.
+  "name": "spyro_dev (Firedrake 2026.10.0 release)",
+  "build": {
+    "dockerfile": "../../docker/Dockerfile",
+    "context": "../../docker",
+    "target": "spyro_development",
+    "args": {
+      "FIREDRAKE_VERSION": "2026.10.0"
+    }
+  },
+  // MPI runs (e.g. mpiexec -n 6 pytest) need more than Docker's default 64 MB.
+  "runArgs": ["--shm-size=2g"],
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "python.defaultInterpreterPath": "/usr/bin/python3"
+      },
+      "extensions": [
+        "ms-python.python",
+        "github.vscode-pull-request-github",
+        "ms-vsliveshare.vsliveshare",
+        "ms-toolsai.jupyter"
+      ]
+    }
+  },
+  "postCreateCommand": "python3 -m pip install -e '.[dev]'",
+  "remoteUser": "root"
+}

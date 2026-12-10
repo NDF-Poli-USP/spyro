@@ -13,9 +13,13 @@ from .forms import (elastic_without_pml, viscoelastic_without_pml, elastic_with_
 from .functionals import mechanical_energy_form
 
 from ...utils.physical_parameters import PhysicalParameters
-from ...utils.typing import (AdjointType, ElasticMaterialParameter,
-                             ElasticMaterialParameterization, ViscoelasticMaterialParameter,
-                             AbsorbingBCsType, RieszMapType)
+from ...utils.typing import (
+    AdjointType, ElasticMaterialParameter,
+    ElasticMaterialParameterization, ViscoelasticMaterialParameter, AbsorbingBCsType,
+    RieszMapType,
+)
+from ...domains.space import create_function_space
+from ...version_control import offloading
 
 from ...domains.space import create_function_space
 from .tensor_computation import *
@@ -543,7 +547,8 @@ class IsotropicWave(ElasticWave):
                 viscoelastic_with_pml(self)
         else:
             if self.abc_type in [AbsorbingBCsType.NRBC, AbsorbingBCsType.NOABCS]:
-                elastic_without_pml(self)
+                with offloading(self.compute_device):
+                    elastic_without_pml(self)
             elif self.abc_type == AbsorbingBCsType.PML:
                 elastic_with_pml(self)
 

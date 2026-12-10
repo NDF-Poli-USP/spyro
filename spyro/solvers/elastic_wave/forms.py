@@ -52,7 +52,8 @@ def build_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
     lmbda = wave.lmbda
     mu = wave.mu
 
-    F_m = (rho / (dt**2)) * dot(u_trial - 2 * u_n + u_nm1, v_test) * dx(**quad_rule)
+    # dt * dt, not dt**2: the GPU (MLIR) backend has no handler for a power.
+    F_m = (rho / (dt * dt)) * dot(u_trial - 2 * u_n + u_nm1, v_test) * dx(**quad_rule)
 
     eps = lambda v: 0.5 * (grad(v) + grad(v).T)
     F_k = lmbda * div(u_n) * div(v_test) * dx(**quad_rule) + 2 * mu * inner(
@@ -106,6 +107,7 @@ def isotropic_elastic_without_pml(wave):
         wave.u_np1,
         bcs=wave.bcs,
         constant_jacobian=True,
+        form_compiler_parameters=wave.form_compiler_parameters,
     )
     solver_parameters = dict(wave.solver_parameters)
     solver_parameters["mat_type"] = "matfree"
