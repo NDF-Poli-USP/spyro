@@ -46,7 +46,7 @@ mpiexec -n 6 python3 -m pytest tests/parallel/
 
 `Dockerfile.fuse` builds a development image with [FUSE](https://github.com/firedrakeproject/fuse). On this branch it is also the image used by `.devcontainer/devcontainer.json`.
 
-FUSE requires the unreleased `indiamai/fuse` branches of Firedrake (pyop3 based) and FIAT, so it has its own Dockerfile and does not use `FIREDRAKE_VERSION`. It starts from `firedrakeproject/firedrake-vanilla-default:2026.4.3`, because that branch pins PETSc 3.25 and the newer images ship PETSc 3.26. It then reinstalls Firedrake from the branch, replaces FIAT, installs FUSE, and adds the spyro dependencies. The refs are build arguments: `BASE_IMAGE`, `FIREDRAKE_REF`, `FIAT_REF` and `FUSE_REF`.
+FUSE requires the unreleased `indiamai/fuse` branches of Firedrake (pyop3 based) and FIAT, so it has its own Dockerfile and does not use `FIREDRAKE_VERSION`. It starts from `firedrakeproject/firedrake-vanilla-default:2026.4.3`, because that branch pins PETSc 3.25 and the newer images ship PETSc 3.26. It then reinstalls Firedrake from the branch, replaces FIAT, installs FUSE, and adds the spyro dependencies. The refs are build arguments: `BASE_IMAGE`, `FIREDRAKE_REF`, `FIAT_REF` and `FUSE_REF`. `RTREE_VERSION` (default `2026.2.0`) pins `firedrake-rtree`, because release 2026.3.0 renamed a function the branch's `setup.py` still calls.
 ````
 docker build -t spyro-fuse:dev -f docker/Dockerfile.fuse docker
 docker run -v $PWD:/workspace/spyro -it spyro-fuse:dev

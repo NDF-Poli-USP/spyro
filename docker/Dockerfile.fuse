@@ -11,6 +11,10 @@ FROM ${BASE_IMAGE} AS spyro_fuse_base
 ARG FIREDRAKE_REF=indiamai/fuse
 ARG FIAT_REF=indiamai/fuse
 ARG FUSE_REF=main
+# firedrake-rtree 2026.3.0 renamed get_lib_filename() to get_library(); the
+# `indiamai/fuse` branch's setup.py still calls get_lib_filename() but only
+# requires firedrake-rtree>=2026.2.0, so the latest release breaks its build.
+ARG RTREE_VERSION=2026.2.0
 
 USER root
 # The base image already sets these; repeated so this file does not depend on it.
@@ -31,8 +35,10 @@ RUN git config --global --add safe.directory /opt/firedrake \
 #    - The bundled FIAT/FInAT is removed first so it cannot shadow the branch.
 #    - --no-build-isolation builds against the image's PETSc and petsc4py
 #      instead of fetching a newer petsc4py from PyPI.
+#    - firedrake-rtree is pinned to RTREE_VERSION (see the ARG above).
 RUN pip uninstall -y firedrake-fiat || true \
     && pip install -r /opt/firedrake/requirements-build.txt \
+        "firedrake-rtree==${RTREE_VERSION}" \
     && pip install --verbose --no-build-isolation --no-binary h5py \
         --editable '/opt/firedrake[docker]' \
     && firedrake-clean
