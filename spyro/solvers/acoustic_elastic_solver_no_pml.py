@@ -178,24 +178,15 @@ def construct_acoustic_elastic(Wave_obj):
             abc_kwargs=abc_kwargs_solid,
         )
 
-    F_solid = _drop_missing_facets(F_elastic)
+    F_interface_elastic = +p_n * dot(v_s, n_s) * ds_int(iface)
+    F_solid = _drop_missing_facets(F_elastic + F_interface_elastic)
 
     solid_lhs = fire.lhs(F_solid)
     solid_rhs = fire.rhs(F_solid)
 
-    # The interface terms couple the two submeshes. The GPU form compiler cannot
-    # generate kernels for them yet, so each one is assembled on the host into a
-    # right-hand side cofunction every time step (AcousticElasticWave.solve).
-    # The residual term +p_n (v_s . n_s) moves to the right-hand side with a
-    # minus sign.
-    Wave_obj.solid_interface_form = -p_n * fire.dot(v_s, n_s) * ds_int(iface)
-    Wave_obj.solid_interface_rhs = fire.Cofunction(
-        Wave_obj.vector_function_space.dual()
-    )
-
     solid_problem = LinearVariationalProblem(
         solid_lhs,
-        solid_rhs + Wave_obj.solid_interface_rhs,
+        solid_rhs,
         Wave_obj.X_np1.sub(1),
         constant_jacobian=True,
         form_compiler_parameters=Wave_obj.form_compiler_parameters,
@@ -228,13 +219,8 @@ def construct_acoustic_elastic(Wave_obj):
     )
 
     u_tt = (Wave_obj.X_np1.sub(1) - 2.0 * u_n + u_nm1) / dt**2
-    # Assembled on the host every time step, as the solid interface term. The
-    # residual term -(u_tt . n_s) v_f moves to the right-hand side with a plus sign.
-    Wave_obj.fluid_interface_form = fire.dot(u_tt, n_s) * v_f * ds_int(iface)
-    Wave_obj.fluid_interface_rhs = fire.Cofunction(
-        Wave_obj.scalar_function_space.dual()
-    )
-    F_fluid = _drop_missing_facets(F_acoustic)
+    F_interface_acoustic = -dot(u_tt, n_s) * v_f * ds_int(iface)
+    F_fluid = _drop_missing_facets(F_acoustic + F_interface_acoustic)
 
     fluid_lhs = fire.lhs(F_fluid)
     fluid_rhs = fire.rhs(F_fluid)
@@ -244,7 +230,7 @@ def construct_acoustic_elastic(Wave_obj):
 
     fluid_problem = LinearVariationalProblem(
         fluid_lhs,
-        fluid_rhs + Wave_obj.source_function_fluid + Wave_obj.fluid_interface_rhs,
+        fluid_rhs + Wave_obj.source_function_fluid,
         Wave_obj.X_np1.sub(0),
         constant_jacobian=True,
         form_compiler_parameters=Wave_obj.form_compiler_parameters,
