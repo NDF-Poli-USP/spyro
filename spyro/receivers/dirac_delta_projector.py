@@ -21,6 +21,8 @@ from .changing_coordinates import (
 
 import numpy as np
 
+from ..version_control import HOST_DEVICE
+
 
 class Delta_projector:
     """Class that interpolates the solution to the receiver coordinates.
@@ -140,7 +142,12 @@ class Delta_projector:
             Solution interpolated to the list of receiver coordinates
             for the given timestep.
         """
-        return [self.new_at(field, rn) for rn in range(self.number_of_points)]
+        values = field[self._device_node_maps]
+        tabulations = self._device_tabulations
+        if values.ndim == 3:
+            tabulations = tabulations[:, :, None]
+        readings = (tabulations * values).sum(axis=1)
+        return list(HOST_DEVICE.asarray(readings))
 
     def new_at(self, udat, receiver_id):
         """Evaluate a receiver value by receiver ID.

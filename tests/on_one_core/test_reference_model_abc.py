@@ -211,30 +211,8 @@ def wave_instance(element_geometry, dimension, abc_type, calc_eik):
     ("T", 2, False),
     ("Q", 2, True),
     ("Q", 2, False),
-    pytest.param(
-        "T",
-        3,
-        True,
-        marks=[
-            pytest.mark.slow,
-            pytest.mark.xfail(
-                reason="Numerical instability; fixed in an already open PR",
-                raises=AssertionError,
-            ),
-        ],
-    ),
-    pytest.param(
-        "T",
-        3,
-        False,
-        marks=[
-            pytest.mark.slow,
-            pytest.mark.xfail(
-                reason="Numerical instability; fixed in an already open PR",
-                raises=AssertionError,
-            ),
-        ],
-    ),
+    pytest.param("T", 3, True, marks=pytest.mark.slow),
+    pytest.param("T", 3, False, marks=pytest.mark.slow),
     pytest.param("Q", 3, True, marks=pytest.mark.slow),
     pytest.param("Q", 3, False, marks=pytest.mark.slow)])
 def test_infinite_model_abc(element_geometry, dimension, calc_eik):
@@ -341,7 +319,7 @@ def test_infinite_model_abc(element_geometry, dimension, calc_eik):
         assert hybrid_signal is not None, "Hybrid signal not found"
         assert pml_signal is not None, "PML signal not found"
 
-        dt = wave.dt
+        dt = wave.get_dt()
         error_measures = wave.layer_ops.calculate_error_measures(
             pml_signal,
             hybrid_signal,

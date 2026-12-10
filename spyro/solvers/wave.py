@@ -17,6 +17,12 @@ from .solver_parameters import get_default_parameters_for_method
 from ..utils import eval_functions_to_ufl
 from ..utils.physical_parameters import PhysicalParameters
 from ..utils.error_management import validate_enum
+from ..version_control import (
+    HOST_DEVICE,
+    ComputeDevice,
+    get_compute_device,
+    offloading,
+)
 from ..utils.typing import (AdjointType, FunctionalEvaluationMode, AbsorbingBCsType,
                             LayerShapeType, WaveType)
 from .modal.modal_sol import Modal_Solver
@@ -309,6 +315,31 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         self.mesh = self.get_mesh()
         self._physical_parameters = PhysicalParameters()
         self.building_mesh_derived_parameters()
+
+    @cached_property
+    def compute_device(self) -> ComputeDevice:
+        """The device that runs the forward solve.
+
+        Returns
+        -------
+        ComputeDevice
+            A CUDA device when ``device`` is ``"gpu"``, and the host otherwise.
+        """
+        return get_compute_device(self.device)
+
+    @property
+    def form_compiler_parameters(self) -> dict | None:
+        """Form compiler parameters for the forward solver.
+
+        Returns
+        -------
+        dict or None
+            ``{"backend": "gem"}`` on a CUDA device, so that the solver forms are
+            compiled to CUDA kernels, and ``None`` on the host.
+        """
+        if self.compute_device is HOST_DEVICE:
+            return None
+        return {"backend": "gem"}
 
     def set_solver_parameters(self, parameters=None):
         """
@@ -659,14 +690,18 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         if source_nums is None:
             source_nums = [0]
         self.current_sources = source_nums
-        _forward_time_integrator(self, source_nums)
+        with offloading(self.compute_device):
+            _forward_time_integrator(self, source_nums)
 
-    def _update_time_discretization(self) -> None:
-        """Derive the time discretization and rebuild the source wavelet to match.
-        """
-        super()._update_time_discretization()
+    def get_dt(self):
+        return self._dt
+
+    def set_dt(self, dt):
+        self._dt = dt
         if self.sources is not None:
             self.sources.update_wavelet(self)
+
+    dt = property(fget=get_dt, fset=set_dt)
 
     @property
     def field_logger(self) -> SimulationLogger:

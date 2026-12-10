@@ -107,22 +107,34 @@ class ElasticMaterialParameter(StrEnum):
     S_WAVE_VELOCITY = "s_wave_velocity"
 
 
+class AnisotropicMaterialParameter(StrEnum):
+    """Supported anisotropic elastic material parameter names."""
+
+    DELTA = "delta"
+    EPSILON = "epsilon"
+    GAMMA = "gamma"
+    THETA = "theta"
+    PHI = "phi"
+    ANISOTROPY_TYPE = "anisotropy"
+
+
+class ViscoelasticMaterialParameter(Enum):
+    """Supported isotropic and anisotropic elastic material parameter names."""
+
+    Q_VP = "Q_vp"
+    Q_VS = "Q_vs"
+    Q_LAMBDA = "Q_lambda"
+    Q_MU = "Q_mu"
+    Q_DELTA = "Q_delta"
+    Q_EPSILON = "Q_epsilon"
+    Q_GAMMA = "Q_gamma"
+
+
 class ElasticMaterialParameterization(StrEnum):
     """Supported isotropic elastic inversion control parameterizations."""
 
     LAME = "lame"
     VELOCITY = "velocity"
-
-
-class CpwSearchDirection(StrEnum):
-    """Enum for the direction of the cells-per-wavelength line search.
-
-    BACKWARD: Start from a passing value and step down.
-    FORWARD: Start from a failing value and step up.
-    """
-
-    BACKWARD = "backward"
-    FORWARD = "forward"
 
 
 class FunctionalType(Enum):

@@ -1,0 +1,40 @@
+{
+  // Firedrake main built from source with an editable FIAT, see
+  // docker/main/Dockerfile.
+  "name": "spyro_dev (Firedrake main, editable FIAT)",
+  "build": {
+    "dockerfile": "../../docker/main/Dockerfile",
+    "context": "../../docker/main",
+    "target": "spyro_development",
+    "args": {
+      // FIAT to install in editable mode at /opt/fiat. Point these at your
+      // fork/branch if needed (Firedrake main expects FIAT main).
+      "FIAT_REPO": "https://github.com/firedrakeproject/fiat.git",
+      "FIAT_BRANCH": "main"
+    }
+  },
+  "mounts": [
+    // Keep the editable FIAT checkout in a named volume so changes made to it
+    // survive container rebuilds. The volume is filled from the image the first
+    // time it is created; delete it (docker volume rm) to get a fresh FIAT.
+    "source=spyro-fiat-${devcontainerId},target=/opt/fiat,type=volume"
+  ],
+  // MPI runs (e.g. mpiexec -n 6 pytest) need more than Docker's default 64 MB.
+  "runArgs": ["--shm-size=2g"],
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "python.defaultInterpreterPath": "/opt/venv-firedrake/bin/python"
+      },
+      "extensions": [
+        "ms-python.python",
+        "github.vscode-pull-request-github",
+        "ms-vsliveshare.vsliveshare",
+        "ms-toolsai.jupyter"
+      ]
+    }
+  },
+  "postCreateCommand": "python3 -m pip install -e '.[dev]'",
+  "remoteUser": "root"
+}

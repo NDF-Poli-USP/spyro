@@ -1,9 +1,10 @@
 import firedrake as fire
 import numpy as np
+from firedrake import *
 
 from . import helpers
 from .. import utils
-from ..utils.typing import FunctionalEvaluationMode, AdjointType, AbsorbingBCsType
+from ..utils.typing import FunctionalEvaluationMode, AdjointType, AbsorbingBCsType, WaveType
 
 
 def _propagate_forward_central_difference(wave, source_ids):
@@ -31,14 +32,14 @@ def _propagate_forward_central_difference(wave, source_ids):
 
     adjoint_type = wave.adjoint_type
 
-    wave.simulation_logger.start_logging(source_ids)
+    wave.field_logger.start_logging(source_ids)
     wave.comm.comm.barrier()
 
     functional_mode = wave.functional_evaluation_mode
     compute_functional = functional_mode is not None
 
     t = wave.current_time
-    nt = wave.number_of_timesteps
+    nt = int(wave.final_time / wave.dt) + 1  # number of timesteps
     usol = None
     if wave.store_forward_time_steps:
         # Snapshots are appended as the solve advances rather than allocated
@@ -47,22 +48,36 @@ def _propagate_forward_central_difference(wave, source_ids):
         # instability check below) no longer has to first allocate the whole
         # nt-step wavefield, which for fine meshes/small dt is many GB.
         usol = []
+    source_cof = None
     interpolate_receivers = None
-    if wave.use_vertex_only_mesh:
+    master_source_W = None
+    if wave.sources is not None and wave.use_vertex_only_mesh:
+        # source_cof is a cofunction that represents a point source,
+        # being one at a point and zero elsewhere.
+        source_cof = wave.sources.source_cofunction()
+
         if wave.abc_type == AbsorbingBCsType.PML:
             pressure_expr = fire.split(wave.X_n)[0]
         else:
             pressure_expr = wave.u_n
         interpolate_receivers = wave.receivers.receiver_interpolator(
             pressure_expr)
-    if wave.point_source_in_form:
-        # Only the time function of the source changes from one step to the
-        # next, so the tape records a scalar per step for it.
-        wave.sources.update_spatial_function(wave.solver_parameters)
+        if (
+            wave.abc_type == AbsorbingBCsType.PML
+            and wave.source_function is not None
+        ):
+            master_source_W = fire.Cofunction(
+                wave.source_function.function_space()
+            )
+            master_source_W.sub(0).assign(source_cof)
 
     usol_recv = []
     receiver_array = None
     receiver_buffer = None
+    # Reused accumulator for the point-source cofunction, so the per-timestep
+    # source assembly writes into an existing tensor instead of allocating a
+    # fresh Cofunction on every step.
+    source_buffer = None
     save_step = 0
     real_shot_record = None
     if compute_functional:
@@ -82,27 +97,24 @@ def _propagate_forward_central_difference(wave, source_ids):
         # Basic way of applying sources
         wave.update_source_expression(t)
 
-        if wave.point_source_in_form:
-            wave.sources.update_time_function(step)
-        elif wave.sources is not None:
-            wave.rhs_no_pml_source().assign(
-                wave.sources.apply_source(rhs_forcing, step))
-
-        # Sample the receivers before the solve, while the current state still
-        # holds the solution at `step * dt`, so that row `step` of the record
-        # matches `wave.time_vector[step]`.
-        if wave.use_vertex_only_mesh:
-            if receiver_buffer is None:
-                receiver_buffer = fire.assemble(interpolate_receivers)
-                receiver_shape = receiver_buffer.dat.data_ro.shape
-                receiver_array = np.empty((nt,) + receiver_shape, dtype=float)
+        if wave.sources is not None:
+            if wave.use_vertex_only_mesh:
+                if master_source_W is not None:
+                    wave.source_function.assign(
+                        wave.sources.wavelet[step] * master_source_W
+                    )
+                else:
+                    if source_buffer is None:
+                        source_buffer = fire.assemble(
+                            wave.sources.wavelet[step] * source_cof)
+                    else:
+                        fire.assemble(
+                            wave.sources.wavelet[step] * source_cof,
+                            tensor=source_buffer)
+                    wave.rhs_no_pml_source().assign(source_buffer)
             else:
-                fire.assemble(interpolate_receivers, tensor=receiver_buffer)
-            receiver_array[step] = receiver_buffer.dat.data_ro
-            if functional_mode is FunctionalEvaluationMode.PER_TIMESTEP:
-                usol_recv.append(receiver_buffer.copy(deepcopy=True))
-        else:
-            usol_recv.append(wave.get_forward_solution_receivers())
+                wave.rhs_no_pml_source().assign(
+                    wave.sources.apply_source(rhs_forcing, step))
 
         wave.solver.solve()
 
@@ -115,6 +127,43 @@ def _propagate_forward_central_difference(wave, source_ids):
 
         wave.prev_vstate = wave.vstate
         wave.vstate = wave.next_vstate
+
+        if wave.wave_type != WaveType.ISOTROPIC_ACOUSTIC and wave.viscoelastic:
+
+            dt = wave.dt
+            W = wave.strain_space
+
+            zeta_list = wave.zeta_list
+            omega_list = wave.omega_list
+
+            def epsilon(u):
+                return sym(grad(u))
+
+            # Strain rate
+            eps_old = Function(zeta_list[0].function_space())
+
+            # Dentro de cada passo de tempo:
+            eps_old.interpolate(epsilon(wave.prev_vstate))
+            zeta_old = Function(W)
+
+            # Update memory variables
+            for i in range(len(zeta_list)):
+                zeta_old.assign(zeta_list[i])
+                omega = omega_list[i]
+                zeta_list[i].assign(zeta_old + dt * omega * (eps_old - zeta_old))
+
+        if wave.use_vertex_only_mesh:
+            if receiver_buffer is None:
+                receiver_buffer = fire.assemble(interpolate_receivers)
+                receiver_shape = receiver_buffer.dat.data_ro.shape
+                receiver_array = np.empty((nt,) + receiver_shape, dtype=float)
+            else:
+                fire.assemble(interpolate_receivers, tensor=receiver_buffer)
+            receiver_array[step] = receiver_buffer.dat.data_ro
+            if functional_mode is FunctionalEvaluationMode.PER_TIMESTEP:
+                usol_recv.append(receiver_buffer.copy(deepcopy=True))
+        else:
+            usol_recv.append(wave.get_forward_solution_receivers())
 
         if (
             wave.store_forward_time_steps
@@ -132,7 +181,7 @@ def _propagate_forward_central_difference(wave, source_ids):
                 fire.norm(wave.get_function()) < 1
             ), "Numerical instability. Try reducing dt or building the " \
                "mesh differently"
-            wave.simulation_logger.log(t)
+            wave.field_logger.log(t)
             helpers.display_progress(wave.comm, t)
 
         if functional_mode is FunctionalEvaluationMode.PER_TIMESTEP:
@@ -198,4 +247,4 @@ def _propagate_forward_central_difference(wave, source_ids):
     else:
         wave.functional_value = None
 
-    wave.simulation_logger.stop_logging()
+    wave.field_logger.stop_logging()

@@ -24,6 +24,7 @@ from ..utils.typing import (
     AbsorbingBCsType,
 )
 from ..utils import write_hdf5_velocity_model
+from ..version_control import offloading
 from .functionals import acoustic_energy
 
 
@@ -84,7 +85,12 @@ class AcousticWave(Wave):
             self.X_nm1 = None
             construct_solver_or_matrix_with_pml(self)
         else:
+<<<<<<< HEAD
             construct_solver_or_matrix_no_pml(self)
+=======
+            with offloading(self.compute_device):
+                construct_solver_or_matrix_no_pml(self)
+>>>>>>> public/filipe/spyro_gpu
 
         self.acoustic_energy = acoustic_energy(self)
 
