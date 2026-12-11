@@ -295,7 +295,7 @@ def test_anisotropic_solid_keeps_fluid_velocity():
         30.0, velocity_fluid=1.5, bulk_modulus=None, density_fluid=1.0
     )
 
-    assert float(from_velocity.c) == 1.5
+    assert np.all(from_velocity.c.dat.data_ro == 1.5)
     fluid = (
         np.asarray(from_velocity.forward_solution_receivers),
         np.asarray(from_modulus.forward_solution_receivers),

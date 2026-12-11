@@ -1,10 +1,19 @@
+from collections.abc import Callable
+
 import firedrake as fire
 import numpy as np
+import ufl
 from pyadjoint import stop_annotating
 
 from .wave import Wave
 from .acoustic_elastic_solver_no_pml import construct_acoustic_elastic, voigt_strain
-from ..utils.typing import override, WaveType
+from .acoustic_solver_construction_no_pml import velocity_fluid
+from ..utils.typing import (
+    ElasticMaterialParameter,
+    FluidMaterialParameter,
+    override,
+    WaveType,
+)
 from ..domains.space import create_function_space
 from ..domains.quadrature import quadrature_rules
 from ..receivers.Receivers import Receivers
@@ -25,6 +34,43 @@ def _extract_interface_markers(parent_mesh, child_mesh):
     parent_exterior = {int(m) for m in boundary_facet_markers(parent_mesh)}
     child_exterior = {int(m) for m in boundary_facet_markers(child_mesh)}
     return tuple(sorted(child_exterior - parent_exterior))
+
+
+def _material_field(
+    space: fire.functionspaceimpl.WithGeometry,
+    parameter: FluidMaterialParameter | ElasticMaterialParameter,
+    value: (
+        float
+        | fire.Constant
+        | ufl.core.expr.Expr
+        | Callable[[fire.MeshGeometry], ufl.core.expr.Expr]
+    ),
+) -> fire.Function:
+    """Return a material parameter as a field on the submesh of its medium.
+
+    Parameters
+    ----------
+    space : firedrake.functionspaceimpl.WithGeometry
+        Scalar space on the fluid or on the solid submesh.
+    parameter : FluidMaterialParameter or ElasticMaterialParameter
+        Parameter the field carries, which also names it.
+    value : float, firedrake.Constant, ufl.core.expr.Expr or callable
+        Value read from the model: a number or ``Constant`` for a homogeneous
+        medium; for a heterogeneous one, a field or expression on the submesh,
+        or a callable that takes the submesh and returns one, since the
+        submeshes only exist once the solver has built them.
+
+    Returns
+    -------
+    firedrake.Function
+        A new field in ``space`` holding ``value``.
+    """
+    field = fire.Function(space, name=parameter.value)
+    if np.isscalar(value) or isinstance(value, fire.Constant):
+        return field.assign(value)
+    if callable(value) and not isinstance(value, ufl.core.expr.Expr):
+        value = value(space.mesh())
+    return field.interpolate(value)
 
 
 def _sample_receivers(
@@ -87,6 +133,12 @@ def _assign_by_subfunction(target: fire.Function, source: fire.Function) -> None
 class AcousticElasticWave(Wave):
     """Acoplamento fluido-sólido (formulação P - u_s)."""
 
+    #: The material parameters of both media: the fluid ones live on the fluid
+    #: submesh and the elastic ones on the solid submesh.
+    _physical_parameter_names = frozenset(FluidMaterialParameter) | frozenset(
+        ElasticMaterialParameter
+    )
+
     def __init__(self, dictionary, comm=None):
         self.fluid_id = 1
         self.solid_id = 2
@@ -123,6 +175,7 @@ class AcousticElasticWave(Wave):
         self.rho_fluid = None
         self.c = None
         self.rho = None
+        self.c_p = None
         self.lmbda = None
         self.mu = None
         self.body_forces = None
@@ -350,33 +403,110 @@ class AcousticElasticWave(Wave):
     # Parameters and building
     # ------------------------------------------------------------------
     @override
-    def _initialize_model_parameters(self):
+    def _initialize_model_parameters(self) -> None:
+        """Initialize the fluid and solid material parameters.
+
+        Every material parameter is a field on the submesh of its medium and
+        is registered as a physical parameter of the equation, so any of
+        them can be selected as a control of the automated adjoint.
+
+        - Fluid, on the fluid submesh: the density, which the interface
+          condition needs, with either the wave speed or the bulk modulus,
+          from which the wave speed is then computed.
+        - Solid, on the solid submesh: density and the P- and S-wave
+          velocities are independent fields, and the Lame parameters are UFL
+          expressions of them.
+
+        The anisotropy (Thomsen) parameters and the quality factors are read
+        as scalars.
+
+        Returns
+        -------
+        None
+            The material parameters are assigned on ``self``.
+
+        Raises
+        ------
+        ValueError
+            If the model does not give the fluid density, or gives an
+            ambiguous or incomplete set of fluid parameters.
+
+        Notes
+        -----
+        This runs more than once: the forward solve and the automated adjoint
+        both call it. The model is read only on the first call, so the fields
+        the assembled forms and the adjoint refer to are not replaced
+        afterwards.
+        """
+        if self._physical_parameters:
+            return
+
         synthetic_data = self.input_dictionary.get("synthetic_data", {})
-
-        K_value = synthetic_data.get("bulk_modulus")
-        rho_fluid_value = synthetic_data.get("density_fluid")
-        velocity_fluid_value = synthetic_data.get("velocity_fluid")
-        rho_value = synthetic_data["density_solid"]
-        p_wave_velocity_value = synthetic_data["p_wave_velocity"]
-        s_wave_velocity_value = synthetic_data["s_wave_velocity"]
-
-        if rho_fluid_value is None:
+        if synthetic_data.get(FluidMaterialParameter.DENSITY.value) is None:
             raise ValueError(
                 "The coupled fluid-solid wave needs 'density_fluid': the "
                 "fluid density enters the interface condition."
             )
-        self.K = fire.Constant(K_value) if K_value is not None else None
-        self.rho_fluid = fire.Constant(rho_fluid_value)
-        self.c = (
-            fire.Constant(velocity_fluid_value)
-            if velocity_fluid_value is not None
-            else None
+        fluid_space = self.scalar_function_space
+        solid_space = create_function_space(
+            self.submesh_solid, self.method, self.degree, dim=1
         )
-        self.rho = fire.Constant(rho_value)
-        mu_value = rho_value * s_wave_velocity_value**2
-        lmbda_value = rho_value * p_wave_velocity_value**2 - 2.0 * mu_value
-        self.mu = fire.Constant(mu_value)
-        self.lmbda = fire.Constant(lmbda_value)
+
+        def fluid_field(parameter: FluidMaterialParameter) -> fire.Function | None:
+            """Return the field of an optional fluid parameter.
+
+            Parameters
+            ----------
+            parameter : FluidMaterialParameter
+                Parameter to read, keyed in the model by its value.
+
+            Returns
+            -------
+            firedrake.Function or None
+                The parameter as a field, or ``None`` if the model does not
+                give it.
+            """
+            value = synthetic_data.get(parameter.value)
+            if value is None:
+                return None
+            return _material_field(fluid_space, parameter, value)
+
+        self.K = fluid_field(FluidMaterialParameter.BULK_MODULUS)
+        self.rho_fluid = fluid_field(FluidMaterialParameter.DENSITY)
+        self.c = fluid_field(FluidMaterialParameter.P_WAVE_VELOCITY)
+
+        self.rho = _material_field(
+            solid_space,
+            ElasticMaterialParameter.DENSITY,
+            synthetic_data["density_solid"],
+        )
+        self.c_p = _material_field(
+            solid_space,
+            ElasticMaterialParameter.P_WAVE_VELOCITY,
+            synthetic_data["p_wave_velocity"],
+        )
+        self.c_s = _material_field(
+            solid_space,
+            ElasticMaterialParameter.S_WAVE_VELOCITY,
+            synthetic_data["s_wave_velocity"],
+        )
+        self.mu = self.rho * self.c_s**2
+        self.lmbda = self.rho * self.c_p**2 - 2.0 * self.mu
+
+        add = self._physical_parameters.add
+        add(FluidMaterialParameter.DENSITY, self.rho_fluid)
+        # The bulk modulus is registered only when the model gives it in
+        # place of the velocity.
+        if self.K is not None:
+            add(FluidMaterialParameter.BULK_MODULUS, self.K)
+        # Also validates the combination of fluid parameters the model gives.
+        add(FluidMaterialParameter.P_WAVE_VELOCITY, velocity_fluid(self))
+        add(ElasticMaterialParameter.DENSITY, self.rho)
+        add(ElasticMaterialParameter.LAMBDA, self.lmbda)
+        add(ElasticMaterialParameter.MU, self.mu)
+        add(ElasticMaterialParameter.P_WAVE_VELOCITY, self.c_p)
+        add(ElasticMaterialParameter.S_WAVE_VELOCITY, self.c_s)
+
         self.epsilon = synthetic_data.get("epsilon", None)
         self.delta = synthetic_data.get("delta", None)
         self.gamma = synthetic_data.get("gamma", None)
@@ -417,8 +547,7 @@ class AcousticElasticWave(Wave):
         # The solid tensors read the solid P velocity from self.c, which
         # otherwise holds the fluid velocity: keep it and restore it.
         c_fluid = self.c
-        self.c = fire.sqrt((self.lmbda + 2.0 * self.mu) / self.rho)
-        self.c_s = fire.sqrt(self.mu / self.rho)
+        self.c = self.c_p
         dim = self.dimension
         if self.epsilon is not None and self.delta is not None:
             self.wave_type = WaveType.ANISOTROPIC_VTI_ELASTIC

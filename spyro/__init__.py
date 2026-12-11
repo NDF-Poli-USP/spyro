@@ -18,9 +18,13 @@ from .solvers.elastic_wave.isotropic_wave import IsotropicWave
 from .solvers.elastic_wave.anisotropic_VTI_wave import AnisotropicVTIWave
 from .solvers.elastic_wave.anisotropic_TTI_wave import AnisotropicTTIWave
 from .solvers.inversion import FullWaveformInversion
-from .utils.typing import (AcousticMaterialParameter,
-                           ElasticMaterialParameter,
-                           ElasticMaterialParameterization, WaveType)
+from .utils.typing import (
+    AcousticMaterialParameter,
+    ElasticMaterialParameter,
+    ElasticMaterialParameterization,
+    FluidMaterialParameter,
+    WaveType,
+)
 from .utils.physical_parameters import PhysicalParameters
 
 # from .solvers.dg_wave import DG_Wave
@@ -63,6 +67,7 @@ __all__ = [
     "FullWaveformInversion",
     "AcousticMaterialParameter",
     "ElasticMaterialParameter",
+    "FluidMaterialParameter",
     "PhysicalParameters",
     "ElasticMaterialParameterization",
     "WaveType",
