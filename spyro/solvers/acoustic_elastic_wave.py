@@ -357,10 +357,13 @@ class AcousticElasticWave(Wave):
         p_wave_velocity_value = synthetic_data["p_wave_velocity"]
         s_wave_velocity_value = synthetic_data["s_wave_velocity"]
 
+        if rho_fluid_value is None:
+            raise ValueError(
+                "The coupled fluid-solid wave needs 'density_fluid': the "
+                "fluid density enters the interface condition."
+            )
         self.K = fire.Constant(K_value) if K_value is not None else None
-        self.rho_fluid = (
-            fire.Constant(rho_fluid_value) if rho_fluid_value is not None else None
-        )
+        self.rho_fluid = fire.Constant(rho_fluid_value)
         self.c = (
             fire.Constant(velocity_fluid_value)
             if velocity_fluid_value is not None

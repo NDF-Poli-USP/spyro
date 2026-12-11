@@ -287,11 +287,12 @@ def test_anisotropic_solid_keeps_fluid_velocity():
     """``velocity_fluid`` must survive the anisotropic tensor setup.
 
     With unit fluid density, ``velocity_fluid = sqrt(bulk_modulus)`` describes
-    the same fluid as ``bulk_modulus``/``density_fluid``.
+    the same fluid as ``bulk_modulus``/``density_fluid``. The density is still
+    given with the velocity, because the interface condition needs it.
     """
     from_modulus = _forward(30.0)
     from_velocity = _forward(
-        30.0, velocity_fluid=1.5, bulk_modulus=None, density_fluid=None
+        30.0, velocity_fluid=1.5, bulk_modulus=None, density_fluid=1.0
     )
 
     assert float(from_velocity.c) == 1.5
