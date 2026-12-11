@@ -9,6 +9,12 @@ The pressure it reflects is the incident one times
 
 so the test checks the impedance of both media enters the interface
 condition, the fluid density included.
+
+The particle velocity of a plane wave is its pressure over the fluid
+impedance, so the fluid displacement the solver records at the receiver is
+checked as well: the incident pulse leaves it at
+:math:`-\sigma\sqrt{\pi} / (\rho_f c_f^2)`, and the reflected one takes back
+a fraction :math:`R` of that.
 """
 
 import firedrake as fire
@@ -94,13 +100,14 @@ def make_dictionary() -> dict:
 
 
 def test_normal_incidence_reflection_coefficient() -> None:
-    """The reflected pressure matches the impedance contrast.
+    """The reflected pressure and the fluid displacement match a plane wave.
 
     Returns
     -------
     None
         The test passes when the measured reflection coefficient is within 1%
-        of the impedance contrast.
+        of the impedance contrast, and the recorded fluid displacement is
+        within 2% (3% after the reflection) of the plane-wave one.
     """
     wave = AcousticElasticWave(make_dictionary())
     wave._initialize_model_parameters()
@@ -114,6 +121,7 @@ def test_normal_incidence_reflection_coefficient() -> None:
     wave.X_nm1.sub(0).interpolate(
         fire.exp(-(((z - previous_center) / PULSE_WIDTH) ** 2)),
     )
+    wave.record_fluid_displacement = True
     wave.wave_propagator()
 
     pressure = np.asarray(wave.forward_solution_receivers)[:, 0]
@@ -131,6 +139,18 @@ def test_normal_incidence_reflection_coefficient() -> None:
     impedance_solid = DENSITY_SOLID * P_WAVE_VELOCITY
     expected = (impedance_solid - impedance_fluid) / (impedance_solid + impedance_fluid)
     assert measured == pytest.approx(expected, rel=0.01)
+
+    # Integrating the Gaussian pulse in time gives the displacement it leaves.
+    displacement = np.asarray(wave.fluid_displacement_history)[:, 0]
+    displacement_time = np.arange(len(displacement)) * wave.dt
+    incident_displacement = (
+        -PULSE_WIDTH * np.sqrt(np.pi) / (DENSITY_FLUID * VELOCITY_FLUID**2)
+    )
+    between_pulses = displacement[np.searchsorted(displacement_time, 0.2)]
+    assert between_pulses == pytest.approx(incident_displacement, rel=0.02)
+    assert displacement[-1] == pytest.approx(
+        (1.0 - expected) * incident_displacement, rel=0.03
+    )
 
 
 if __name__ == "__main__":
