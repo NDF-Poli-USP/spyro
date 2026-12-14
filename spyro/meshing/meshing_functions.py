@@ -1,5 +1,7 @@
 import numpy as np
 from firedrake import Mesh as FireMeshReader
+from firedrake.mesh import MeshGeometry
+from mpi4py import MPI
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 from ..io.segy_io import create_segy_from_grid
 from .meshing_gmsh2d import (
@@ -192,24 +194,32 @@ class AutomaticMesh:
         else:
             raise ValueError("mesh_type is not supported")
 
-    def ensure_common_origin(self, mesh, pad=0.0):
-        """Ensures that the mesh has a common origin.
+    def ensure_common_origin(self, mesh: MeshGeometry, pad: float = 0.0) -> None:
+        """Shift the mesh so that its lateral coordinates start at ``-pad``.
 
         Parameters
         ----------
-        mesh : Mesh
-            The mesh to be adjusted.
+        mesh : firedrake.mesh.MeshGeometry
+            The mesh to be adjusted in place.
         pad : float, optional
-            The padding to be added to the mesh. The default is 0
+            The padding to be added to the mesh. The default is 0.
 
-        Returns
-        -------
-        None
+        Notes
+        -----
+        The minima are taken over the whole mesh, not over the partition of
+        each rank, so that every rank applies the same shift. A rank-local
+        minimum would shift only the ranks that do not touch the boundary,
+        tearing the mesh apart.
         """
+        # initial=np.inf: a rank that owns no coordinates must still join the
+        # allreduce rather than raise and leave the other ranks waiting.
+        local_coordinates = mesh.coordinates.dat.data_ro_with_halos
 
         # Adjusting coordinates
         if self.dimension == 3:  # 3D
-            min_y = mesh.coordinates.dat.data_with_halos[:, 2].min()
+            min_y = mesh.comm.allreduce(
+                local_coordinates[:, 2].min(initial=np.inf), op=MPI.MIN
+            )
             if abs(min_y / pad) != 1.0:  # Forcing node at (0,0,0)
                 SpyroEnsemble.print("Adjusting Mesh Y-coordinates")
                 err_y = (1.0 - abs(min_y / pad)) * pad
@@ -217,7 +227,9 @@ class AutomaticMesh:
                 mesh.coordinates.dat.data_with_halos[:, 2] += err_y
 
         # Adjusting coordinates
-        min_x = mesh.coordinates.dat.data_with_halos[:, 1].min()
+        min_x = mesh.comm.allreduce(
+            local_coordinates[:, 1].min(initial=np.inf), op=MPI.MIN
+        )
         if abs(min_x / pad) != 1.0:  # Forcing node at (0,0)
             SpyroEnsemble.print("Adjusting Mesh X-coordinates")
             err_x = (1.0 - abs(min_x / pad)) * pad
