@@ -29,6 +29,7 @@ from femwavemesh import (  # noqa: E402
 
 import spyro.adaptivity.automatic_loop as automatic_loop  # noqa: E402
 from spyro.adaptivity import TwoLevelPilot, gradient_density  # noqa: E402
+from spyro.adaptivity.pilot import InterpolationError  # noqa: E402
 from spyro.adaptivity.automatic_loop import (  # noqa: E402
     AutomaticMeshAdaptation,
     LoopParameters,
@@ -327,6 +328,84 @@ def test_pilot_adjoint_identity_quick(cpw_mesh: str, damping: bool) -> None:
     assert result.adjoint_shots == [0]
     assert result.identity_ratios[0] == pytest.approx(-1.0, abs=1e-8)
     if fire.COMM_WORLD.rank == 0:
+        assert result.indicators.shape == (1, result.centroids.shape[0])
+
+
+def test_full_localization_is_the_default(cpw_mesh: str) -> None:
+    """``adjoint_localization="full"`` is the default indicator, bit for bit.
+
+    Parameters
+    ----------
+    cpw_mesh : str
+        Mesh fixture.
+    """
+    case = dictionary(final_time=0.35)
+    default = TwoLevelPilot(case, two_layer).run(cpw_mesh, compute_indicator=True)
+    full = TwoLevelPilot(case, two_layer, adjoint_localization="full").run(
+        cpw_mesh, compute_indicator=True
+    )
+    assert full.identity_ratios == default.identity_ratios
+    assert full.localization_ratios == default.localization_ratios
+    assert full.identity_ratios[0] == pytest.approx(-1.0, abs=1e-8)
+    if fire.COMM_WORLD.rank == 0:
+        assert np.array_equal(full.indicators, default.indicators)
+
+
+def test_unknown_localization_is_refused() -> None:
+    """An unknown localization raises."""
+    with pytest.raises(ValueError, match="localization"):
+        TwoLevelPilot(dictionary(), two_layer, adjoint_localization="half")
+
+
+def test_interpolation_error_vanishes_on_coarse_functions(cpw_mesh: str) -> None:
+    """The weight of the interpolant localization vanishes on a prolonged
+    coarse function, and the localized residual with it.
+
+    Parameters
+    ----------
+    cpw_mesh : str
+        Mesh fixture.
+    """
+    pilot = TwoLevelPilot(dictionary(), two_layer)
+    coarse_mesh, fine_mesh = pilot.load_meshes(cpw_mesh, levels=1)
+    degree = pilot.dictionary["options"]["degree"]
+    V_c = fire.FunctionSpace(coarse_mesh, "KMV", degree)
+    V_f = fire.FunctionSpace(fine_mesh, "KMV", degree)
+    z, x = fire.SpatialCoordinate(coarse_mesh)
+    coarse = fire.Function(V_c).interpolate(fire.sin(3.0 * z) * fire.cos(2.0 * x))
+    lam = fire.Function(V_f)
+    fire.prolong(coarse, lam)
+    error = InterpolationError(lam, V_c).update()
+    assert np.abs(error.dat.data_ro).max() <= 1e-10 * np.abs(lam.dat.data_ro).max()
+    # A residual weighted by it is zero cell by cell.
+    zf, xf = fire.SpatialCoordinate(fine_mesh)
+    u = fire.Function(V_f).interpolate(zf**2 + xf)
+    psi = fire.TestFunction(fire.FunctionSpace(fine_mesh, "DG", 0))
+    eta = fire.assemble(fire.inner(fire.grad(u), fire.grad(error)) * psi * fire.dx)
+    assert np.abs(eta.dat.data_ro).max() <= 1e-10
+    # A field that is not a coarse function keeps a nonzero error.
+    lam.interpolate(fire.sin(40.0 * zf) * fire.cos(30.0 * xf))
+    error = InterpolationError(lam, V_c).update()
+    assert np.abs(error.dat.data_ro).max() > 1e-3
+
+
+def test_interpolant_localization_records_its_ratio(cpw_mesh: str) -> None:
+    """The interpolant indicator is finite and its sum is recorded.
+
+    Parameters
+    ----------
+    cpw_mesh : str
+        Mesh fixture.
+    """
+    pilot = TwoLevelPilot(
+        dictionary(final_time=0.35), two_layer, adjoint_localization="interpolant"
+    )
+    result = pilot.run(cpw_mesh, compute_indicator=True)
+    assert result.adjoint_shots == [0]
+    assert np.isfinite(result.localization_ratios[0])
+    assert result.localization_ratios[0] != 0.0
+    if fire.COMM_WORLD.rank == 0:
+        assert np.all(np.isfinite(result.indicators))
         assert result.indicators.shape == (1, result.centroids.shape[0])
 
 

@@ -44,6 +44,20 @@ holds to round-off (:math:`f^n` is the point source), and is reported as a
 check. With a free surface the Dirichlet nodes carry a zero adjoint, so they
 add nothing to :math:`\\eta_K`.
 
+With ``adjoint_localization="interpolant"`` the weight is the interpolation
+error of the adjoint instead of the adjoint itself (Becker and Rannacher
+2001; Richter and Wick 2015),
+
+.. math::
+
+    \\eta_K = \\sum_n R^n_f(P u_h)\\big((\\lambda^n - P I_h \\lambda^n)
+                \\psi_K\\big),
+
+where :math:`I_h` interpolates :math:`\\lambda^n` into the coarse space by
+evaluation at the coarse nodes and :math:`P` is the prolongation of the
+pilot. The identity above does not hold for this indicator, so only the
+ratio :math:`\\sum_K \\eta_K / 2J` is reported, as a diagnostic.
+
 The indicator is only needed to build a new mesh. With
 ``skip_indicator_below`` the adjoint of a shot is skipped when its trace error
 is already below the acceptance threshold, and recomputed only if another shot
@@ -117,7 +131,11 @@ class PilotResult:
     identity_ratios : dict of int to float
         :math:`(\\sum_K \\eta_K - \\sum_n f^n(\\lambda^n)) / 2J` of each shot
         with an adjoint (:math:`\\pm 1` up to round-off when accumulating every
-        step).
+        step and localizing with the full adjoint).
+    localization_ratios : dict of int to float
+        :math:`\\sum_K \\eta_K / 2J` of each shot with an adjoint, a
+        diagnostic of the indicator with ``adjoint_localization=
+        "interpolant"`` (see :class:`TwoLevelPilot`).
     source_terms : dict of int to float
         :math:`\\sum_n f^n(\\lambda^n)` of each shot with an adjoint.
     adjoint_shots : list of int
@@ -146,6 +164,7 @@ class PilotResult:
     volumes: np.ndarray | None = None
     indicators: np.ndarray | None = None
     identity_ratios: dict[int, float] = field(default_factory=dict)
+    localization_ratios: dict[int, float] = field(default_factory=dict)
     source_terms: dict[int, float] = field(default_factory=dict)
     adjoint_shots: list[int] = field(default_factory=list)
     repeated_shots: list[int] = field(default_factory=list)
@@ -424,6 +443,48 @@ def _align_members(
     return aligned
 
 
+class InterpolationError:
+    """Interpolation error :math:`\\lambda - P I_h \\lambda` of a refined field.
+
+    :math:`I_h` interpolates the refined field into the coarse space by
+    evaluation at the coarse nodes (Firedrake's cross-mesh interpolation; the
+    KMV degrees of freedom are point values) and :math:`P` prolongs the result
+    back onto the refined space, as the pilot prolongs the coarse states.
+
+    Parameters
+    ----------
+    field : firedrake.Function
+        Field on the refined space. It is read at each :meth:`update`.
+    coarse_space : firedrake.FunctionSpace
+        Coarse space, on the mesh whose uniform refinement carries ``field``.
+
+    Attributes
+    ----------
+    error : firedrake.Function
+        :math:`\\lambda - P I_h \\lambda` on the refined space, as of the
+        last :meth:`update`.
+    """
+
+    def __init__(self, field: fire.Function, coarse_space: fire.FunctionSpace) -> None:
+        self.field = field
+        self.error = fire.Function(field.function_space())
+        self._coarse = fire.Function(coarse_space)
+        self._prolonged = fire.Function(field.function_space())
+        self._interpolation = fire.interpolate(field, coarse_space)
+
+    def update(self) -> fire.Function:
+        """Recompute the interpolation error of the current field.
+
+        Returns
+        -------
+        firedrake.Function
+            :attr:`error`, overwritten.
+        """
+        fire.assemble(self._interpolation, tensor=self._coarse)
+        fire.prolong(self._coarse, self._prolonged)
+        return self.error.assign(self.field - self._prolonged)
+
+
 class _ReceiverSampler:
     """Sample a field at the receivers, in input order, on every rank.
 
@@ -533,6 +594,11 @@ class TwoLevelPilot:
         instance a step that divides the output interval, as the article's
         code chooses it, or a fixed step. ``None`` (the default) uses
         ``dt_fraction``.
+    adjoint_localization : {"full", "interpolant"}, optional
+        Weight of the localized residual: the adjoint :math:`\\lambda^n`
+        (``"full"``, the default) or its interpolation error
+        :math:`\\lambda^n - P I_h \\lambda^n`, with :math:`I_h` the
+        interpolation into the coarse space at its nodes (``"interpolant"``).
 
     Raises
     ------
@@ -540,7 +606,7 @@ class TwoLevelPilot:
         If the dictionary selects a PML, whose residual is not localized
         here.
     ValueError
-        If shots cannot be shared equally.
+        If shots cannot be shared equally, or the localization is unknown.
 
     Notes
     -----
@@ -563,12 +629,19 @@ class TwoLevelPilot:
         checkpoint_snapshots: int | None = None,
         checkpoint_storage: StorageType = StorageType.RAM,
         dt_rule: Callable[[float], float] | None = None,
+        adjoint_localization: str = "full",
     ) -> None:
         abc = dictionary.get("absorving_boundary_conditions", {})
         if abc.get("status", False) and str(abc.get("abc_type")).lower() == "pml":
             raise NotImplementedError("The adjoint indicator does not support PML.")
         if accumulate_every < 1:
             raise ValueError("accumulate_every must be a positive integer.")
+        if adjoint_localization not in ("full", "interpolant"):
+            raise ValueError(
+                f"Unknown adjoint localization {adjoint_localization!r}: "
+                "expected 'full' or 'interpolant'."
+            )
+        self.adjoint_localization = adjoint_localization
         self.checkpoint_snapshots = checkpoint_snapshots
         self.checkpoint_storage = checkpoint_storage
         self.discontinuous_velocity = discontinuous_velocity
@@ -955,6 +1028,7 @@ class TwoLevelPilot:
             "trace_errors",
             "seconds",
             "identity_ratios",
+            "localization_ratios",
             "source_terms",
             "records",
             "checkpointing",
@@ -1327,10 +1401,16 @@ class TwoLevelPilot:
         Q = fire.FunctionSpace(fine.mesh, "DG", 0)
         psi = fire.TestFunction(Q)
         lam = fire.Function(V_f)
+        interpolant = self.adjoint_localization == "interpolant"
+        if interpolant:
+            interpolation_error = InterpolationError(lam, coarse.function_space)
+            weight = interpolation_error.error
+        else:
+            weight = lam
         test, _ = sorted(fine.lhs.arguments(), key=lambda a: a.number())
         residual = fire.action(fine.lhs, w_np1) - fine.rhs
         residual = ufl.replace(residual, {fine.u_n: w_n, fine.u_nm1: w_nm1,
-                                          test: lam * psi})
+                                          test: weight * psi})
         buffer = fire.assemble(residual)
         source = fine.sources.source_cofunction()
         wavelet = fine.sources.wavelet
@@ -1393,6 +1473,8 @@ class TwoLevelPilot:
                 prolong(n - 1, w_n)
                 prolong(n - 2, w_nm1)
             if n % every == 0:
+                if interpolant:
+                    interpolation_error.update()
                 fire.assemble(residual, tensor=buffer)
                 eta[:] += every * buffer.dat.data_ro
             if bar is not None:
@@ -1453,7 +1535,9 @@ class TwoLevelPilot:
             raise RuntimeError("The backward propagation did not reach the first step.")
 
         two_j = 2.0 * float(functional)
-        total = comm.allreduce(float(eta.sum())) - sweep["source"]
+        localized = comm.allreduce(float(eta.sum()))
+        total = localized - sweep["source"]
         result.identity_ratios[shot] = total / two_j if two_j else float("nan")
+        result.localization_ratios[shot] = localized / two_j if two_j else float("nan")
         result.source_terms[shot] = sweep["source"]
         return eta, time.perf_counter() - t_start
