@@ -16,13 +16,16 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _elastic_record(device: str) -> np.ndarray:
+def _elastic_record(device: str, absorbing: dict | None = None) -> np.ndarray:
     """Solve a small 2D isotropic elastic shot and return its receiver record.
 
     Parameters
     ----------
     device : str
         ``"cpu"`` or ``"gpu"``.
+    absorbing : dict, optional
+        ``absorving_boundary_conditions`` entry of the model. The default,
+        ``None``, leaves every face traction-free.
 
     Returns
     -------
@@ -64,6 +67,8 @@ def _elastic_record(device: str) -> np.ndarray:
         },
         "visualization": _base_visualization(),
     }
+    if absorbing is not None:
+        model["absorving_boundary_conditions"] = absorbing
     wave = IsotropicWave(model)
     wave.set_mesh(input_mesh_parameters={"edge_length": 0.05})
     wave.forward_solve()
