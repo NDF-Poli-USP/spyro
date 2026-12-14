@@ -5,7 +5,7 @@ There are three Dockerfiles, each with a matching VS Code devcontainer in `.devc
 | Image | Dockerfile | Devcontainer | Firedrake |
 | --- | --- | --- | --- |
 | Release | `docker/Dockerfile` | `.devcontainer/release` | the `firedrakeproject/firedrake:2026.10.0` image |
-| Main | `docker/main/Dockerfile` | `.devcontainer/main` | `main` built from source, with an editable FIAT at `/opt/fiat` |
+| Main | `docker/main/Dockerfile` | `.devcontainer/main` | the `firedrakeproject/firedrake-vanilla-default:dev-main` image (Firedrake `main`) |
 | GPU | `docker/gpu/Dockerfile` | `.devcontainer/gpu` | the pyop3 MLIR GPU fork, built from source with CUDA |
 
 The release and main Dockerfiles both have a `spyro_release` stage (spyro installed from GitHub, for users) and a `spyro_development` stage (for development and testing; spyro is installed from your checkout, so the latest spyro release is not installed, to avoid confusion). The GPU Dockerfile has only a development stage, `spyro_gpu_development`. Its header explains how it is built and which build arguments it takes.
@@ -31,41 +31,34 @@ docker build -t devtag:1.0 -f docker/Dockerfile --target spyro_development \
     --build-arg FIREDRAKE_VERSION=2026.4.3 docker
 ````
 
-### Main image (Firedrake main, editable FIAT)
+### Main image (Firedrake main)
 
-This image is built on Firedrake `main`, built from source following the [developer install instructions](https://firedrakeproject.org/install#developer-install). It uses Ubuntu 26.04 and PETSc `main` with SLEPc, and installs Firedrake in editable mode at `/opt/firedrake`, all inside the virtual environment `/opt/venv-firedrake`, which is already on `PATH`. [FIAT](https://github.com/firedrakeproject/fiat) is cloned to `/opt/fiat` and installed in editable mode, so changes to its source take effect without reinstalling. The intermediate stage `firedrake_main` contains only Firedrake and FIAT.
+This image is built on Firedrake's prebuilt vanilla image [`firedrakeproject/firedrake-vanilla-default:dev-main`](https://hub.docker.com/r/firedrakeproject/firedrake-vanilla-default/tags), which Firedrake's CI rebuilds daily from the latest `main` using its [`docker/Dockerfile.vanilla`](https://github.com/firedrakeproject/firedrake/blob/main/docker/Dockerfile.vanilla). Nothing is compiled, so it builds in a few minutes. The image uses Ubuntu 26.04 and installs Firedrake in editable mode at `/opt/firedrake` into the system Python (`/usr/bin/python3`), without a virtual environment. PETSc and SLEPc are built from `main`, and pyadjoint, FIAT and UFL are installed in editable mode from their `main` branches at `/opt/pyadjoint-ad`, `/opt/firedrake-fiat` and `/opt/fenics-ufl`.
 
-Since Firedrake and PETSc are compiled during the build, the first build takes a while (roughly 30–60 minutes, depending on the machine).
-
-The Dockerfile accepts the following build arguments (see the header of the Dockerfile for details):
+The Dockerfile accepts the following build arguments:
 
 | Argument | Default | Description |
 | --- | --- | --- |
-| `FIREDRAKE_BRANCH` | `main` | Firedrake branch to build |
-| `PETSC_BRANCH` | `main` | PETSc branch to build (Firedrake `main` requires PETSc `main`) |
-| `FIAT_REPO` | `https://github.com/firedrakeproject/fiat.git` | FIAT repository, e.g. your fork |
-| `FIAT_BRANCH` | `main` | FIAT branch (Firedrake `main` requires FIAT `main`) |
-| `SCALAR_TYPE` | `default` | `default` (real) or `complex` |
-| `PETSC_OPTFLAGS` | `-O2 -mtune=generic` | PETSc optimisation flags |
-| `PETSC_EXTRA_ARGS` | | Extra arguments to PETSc's `configure` |
-| `MAKE_NP` | `8` | Parallel jobs used to build PETSc |
+| `FIREDRAKE_TAG` | `dev-main` | Tag of the vanilla image: `dev-main` (latest `main`), `dev-release` (latest commit of the release branch) or a release such as `2026.10.0` |
+| `SCALAR_TYPE` | `default` | `default` (real) or `complex` (uses `firedrake-vanilla-complex`) |
 
-To build the development image, optionally with your own FIAT fork or branch:
+The main devcontainer sets these in the `build.args` of `.devcontainer/main/devcontainer.json`; change `FIREDRAKE_TAG` there to use another branch or release. The devcontainer builds with `--pull`, so *Rebuild Container* uses the latest `dev-main`. With `docker build`, add `--pull` yourself; otherwise Docker reuses the copy of `dev-main` it pulled before.
+
+To build the development image:
 ````
-docker build -t devtag-main:1.0 -f docker/main/Dockerfile --target spyro_development docker/main
-docker build -t devtag-main:1.0 -f docker/main/Dockerfile --target spyro_development \
-    --build-arg FIAT_REPO=https://github.com/<user>/fiat.git \
-    --build-arg FIAT_BRANCH=<branch> docker/main
+docker build --pull -t devtag-main:1.0 -f docker/main/Dockerfile --target spyro_development docker/main
+docker build --pull -t devtag-main:1.0 -f docker/main/Dockerfile --target spyro_development \
+    --build-arg FIREDRAKE_TAG=dev-release docker/main
 ````
 
 #### Editing FIAT
 
-FIAT is an editable install at `/opt/fiat` (a git checkout), so edits there are used directly by Firedrake and spyro. After changing FIAT, clear Firedrake's code-generation caches so that kernels are regenerated:
+In the `dev-main` image, FIAT is an editable install at `/opt/firedrake-fiat` (a git checkout), so edits there are used directly by Firedrake and spyro. After changing FIAT, clear Firedrake's code-generation caches so that kernels are regenerated:
 ````
 firedrake-clean
 ````
 
-With `docker run`, changes to `/opt/fiat` are lost when the container is removed. To keep them, mount a volume over it (for example `-v spyro-fiat:/opt/fiat`; Docker fills a new named volume with the image's FIAT checkout on first use). The main devcontainer (`.devcontainer/main/devcontainer.json`) already does this, so FIAT changes survive rebuilding the container. Remove that volume to start again from a fresh FIAT checkout. Note that the volume keeps the FIAT checkout even when the image is rebuilt, so update it with `git pull` in `/opt/fiat` when Firedrake `main` requires a newer FIAT.
+With `docker run`, changes to `/opt/firedrake-fiat` are lost when the container is removed. To keep them, mount a volume over it (for example `-v spyro-fiat:/opt/firedrake-fiat`; Docker fills a new named volume with the image's FIAT checkout on first use). The main devcontainer (`.devcontainer/main/devcontainer.json`) already does this, so FIAT changes survive rebuilding the container. Remove that volume to start again from a fresh FIAT checkout. Note that the volume keeps the FIAT checkout even when the image is rebuilt, so update it with `git pull` in `/opt/firedrake-fiat` when Firedrake `main` requires a newer FIAT.
 
 To work on FIAT from a checkout on the host instead, mount it and reinstall it in editable mode inside the container:
 ````
