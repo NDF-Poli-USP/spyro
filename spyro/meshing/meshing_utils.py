@@ -3,6 +3,8 @@ import segyio
 from scipy.signal import savgol_filter
 from scipy.interpolate import RegularGridInterpolator
 from pathlib import Path
+from functools import wraps
+from typing import Callable
 
 try:
     import gmsh
@@ -14,6 +16,12 @@ try:
     import SeismicMesh
 except ImportError:
     SeismicMesh = None
+
+
+try:
+    import netgen
+except ImportError:
+    netgen = None
 
 
 def check_seismicmesh(func):
@@ -43,6 +51,31 @@ def check_gmsh(func):
             raise ImportError("Please install gmsh to use this function.")
         else:
             return func(*args, **kwargs)
+
+    return wrapper
+
+
+def check_netgen(func: Callable) -> Callable:
+    """Decorate a function so it raises ``ImportError`` if netgen is missing.
+
+    Parameters
+    ----------
+    func : Callable
+        Function that requires netgen.
+
+    Returns
+    -------
+    Callable
+        Wrapped function that checks netgen is available before calling ``func``.
+    """
+
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        if netgen is None:
+            raise ImportError(
+                "netgen is not available. Please install it to use this function."
+            )
+        return func(*args, **kwargs)
 
     return wrapper
 
