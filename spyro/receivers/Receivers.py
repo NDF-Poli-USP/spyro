@@ -8,12 +8,6 @@ from ..domains.space import create_function_space
 from ..utils.typing import WaveType
 import numpy as np
 from scipy import sparse
-from ..version_control import is_firedrake_new
-
-if is_firedrake_new() is False:
-    from firedrake.__future__ import interpolate
-else:
-    from firedrake import interpolate
 
 
 class Receivers(Delta_projector):
