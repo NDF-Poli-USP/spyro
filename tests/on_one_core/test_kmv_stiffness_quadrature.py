@@ -18,9 +18,30 @@ from spyro.domains.quadrature import (
 NUM_POINTS = {2: 14, 3: 21, 4: 60}
 FIRST_DERIVATIVES = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
 
+# Degrees of the FIAT KMV tetrahedron. The FIAT of the Firedrake release builds a
+# degree-3 space whose face traces have degree 5, so it is not the space of Geevers,
+# Mulder and van der Vegt (2019), and has no degree-4 tetrahedron. The marks are not
+# strict, so the tests pass once a FIAT release with both elements is installed.
+FIAT_KMV_DEGREES = [
+    2,
+    pytest.param(
+        3,
+        marks=pytest.mark.xfail(
+            reason="Released FIAT KMV tetrahedron of degree 3 has the wrong space"
+        ),
+    ),
+    pytest.param(
+        4,
+        marks=pytest.mark.xfail(
+            raises=NotImplementedError,
+            reason="Released FIAT has no KMV tetrahedron of degree 4",
+        ),
+    ),
+]
+
 
 def kmv_element(degree: int) -> KongMulderVeldhuizen:
-    """Return the FIAT KMV tetrahedron, or skip if FIAT does not provide it.
+    """Return the FIAT KMV tetrahedron.
 
     Parameters
     ----------
@@ -32,10 +53,7 @@ def kmv_element(degree: int) -> KongMulderVeldhuizen:
     FIAT.kong_mulder_veldhuizen.KongMulderVeldhuizen
         The KMV tetrahedron of the given degree.
     """
-    try:
-        return KongMulderVeldhuizen(ufc_simplex(3), degree)
-    except (ValueError, NotImplementedError, KeyError) as error:
-        pytest.skip(f"FIAT has no KMV tetrahedron of degree {degree}: {error}")
+    return KongMulderVeldhuizen(ufc_simplex(3), degree)
 
 
 @pytest.mark.parametrize("degree", [2, 3, 4])
@@ -49,7 +67,7 @@ def test_rule_points_and_weights(degree: int) -> None:
     assert np.all(points >= 0) and np.all(points.sum(axis=1) <= 1)
 
 
-@pytest.mark.parametrize("degree", [2, 3, 4])
+@pytest.mark.parametrize("degree", FIAT_KMV_DEGREES)
 def test_rule_is_exact_on_stiffness_space(degree: int) -> None:
     """Each rule integrates P_(degree-1) times the KMV derivatives exactly."""
     element = kmv_element(degree)
@@ -87,7 +105,7 @@ def test_rule_is_exact_on_stiffness_space(degree: int) -> None:
     assert np.allclose(approximate, exact, rtol=0, atol=1e-13 * np.abs(exact).max())
 
 
-@pytest.mark.parametrize("degree", [2, 3, 4])
+@pytest.mark.parametrize("degree", FIAT_KMV_DEGREES)
 def test_rule_is_spurious_free(degree: int) -> None:
     """Only the constants have a zero gradient at all the points of each rule."""
     element = kmv_element(degree)
