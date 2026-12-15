@@ -24,13 +24,18 @@ def build_acoustic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
     u_nm1 : `firedrake.Function`
         Pressure field at the previous time step.
     quad_rule : dict
-        Quadrature rule for volume integration.
+        Quadrature rule for the volume integrals other than the stiffness term.
 
     Returns
     -------
     form : UFL form
         The combined weak form (mass + stiffness + source + absorbing terms).
 
+    Notes
+    -----
+    The stiffness term uses ``wave.stiffness_quadrature_rule``, which differs from
+    ``quad_rule`` on KMV tetrahedra of degrees 2 to 4 (see
+    :func:`spyro.domains.quadrature.kmv_tetrahedron_stiffness_rule`).
     """
     c = wave.c
     dt = wave.dt
@@ -41,7 +46,7 @@ def build_acoustic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
         * v_test
         * dx(**quad_rule)
     )
-    a = dot(grad(u_n), grad(v_test)) * dx(**quad_rule)
+    a = dot(grad(u_n), grad(v_test)) * dx(**wave.stiffness_quadrature_rule)
 
     le = 0.0
     q = wave.source_expression

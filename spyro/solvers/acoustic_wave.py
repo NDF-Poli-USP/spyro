@@ -380,7 +380,9 @@ class AcousticWave(Wave):
         c = self.initial_velocity_model if self.c is None else self.c
         quad_rule = self.quadrature_rule
 
-        a = fire.inner(fire.grad(u), fire.grad(v))*fire.dx(**quad_rule)
+        a = fire.inner(fire.grad(u), fire.grad(v)) * fire.dx(
+            **self.stiffness_quadrature_rule
+        )
         m = (1/(c*c))*u*v*fire.dx(**quad_rule)
         return a, m
 
