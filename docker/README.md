@@ -1,43 +1,88 @@
 ## Docker images
 
-This directory presents a Dockerfile to provide images for release (user installation), and development/testing. The release image comes with the corresponding spyro version installed, while the development/testing image use the current spyro checkout. The latest spyro version is not installed in the development/testing image to avoid ambiguities during use.
+There are two Dockerfiles, each with a matching VS Code devcontainer in `.devcontainer/`. When you choose *Dev Containers: Reopen in Container*, VS Code asks which one to use.
 
-The build commands below assume that the working directory is the root of spyro. If your current working directory is different, you have to adjust the Dockerfile path.
+| Image | Dockerfile | Devcontainer | Firedrake |
+| --- | --- | --- | --- |
+| Release | `docker/Dockerfile` | `.devcontainer/release` | the `firedrakeproject/firedrake:2026.10.0` image |
+| Main | `docker/main/Dockerfile` | `.devcontainer/main` | the `firedrakeproject/firedrake-vanilla-default:dev-main` image (Firedrake `main`) |
 
-The Dockerfile accepts a `FIREDRAKE_VERSION` build argument. It defaults to `2026.4.0`, and you can override it with `2026.10.0` when building.
+The release and main Dockerfiles both have a `spyro_release` stage (spyro installed from GitHub, for users) and a `spyro_development` stage (for development and testing; spyro is installed from your checkout, so the latest spyro release is not installed, to avoid confusion).
 
-### Installing
+Only the release development image includes [PakMsh](https://github.com/NDF-Poli-USP/PakMsh); the main image does not.
 
-The Docker image may be used for installing spyro. The following command builds the release image:
+The build commands below assume that the working directory is the root of spyro. If it is not, adjust the paths.
+
+### Release image (Firedrake 2026.10.0)
+
+This image is built on the official Firedrake image, so it builds in a few minutes. The Firedrake image installs packages into the system Python (`/usr/bin/python3`) and has no virtual environment. To use another Firedrake release, set the `FIREDRAKE_VERSION` build argument to one of the [image tags](https://hub.docker.com/r/firedrakeproject/firedrake/tags).
+
+To build the release image and open a shell in it:
 ````
-docker build -t runtag:1.0 --target spyro_release docker
-docker build -t runtag:1.0 --build-arg FIREDRAKE_VERSION=2026.10.0 --target spyro_release docker
-````
-
-Then, the following commands gives access to a virtual environment with spyro:
-````
+docker build -t runtag:1.0 -f docker/Dockerfile --target spyro_release docker
 docker run -it runtag:1.0
 ````
 
-### Development/Testing
+To build the development image:
+````
+docker build -t devtag:1.0 -f docker/Dockerfile --target spyro_development docker
+docker build -t devtag:1.0 -f docker/Dockerfile --target spyro_development \
+    --build-arg FIREDRAKE_VERSION=2026.4.3 docker
+````
 
-The Dockerfile may also be used to create a development environment. First, clone the git repository and then build the development image:
+### Main image (Firedrake main)
+
+This image is built on Firedrake's prebuilt vanilla image [`firedrakeproject/firedrake-vanilla-default:dev-main`](https://hub.docker.com/r/firedrakeproject/firedrake-vanilla-default/tags), which Firedrake's CI rebuilds daily from the latest `main` using its [`docker/Dockerfile.vanilla`](https://github.com/firedrakeproject/firedrake/blob/main/docker/Dockerfile.vanilla). Nothing is compiled, so it builds in a few minutes. The image uses Ubuntu 26.04 and installs Firedrake in editable mode at `/opt/firedrake` into the system Python (`/usr/bin/python3`), without a virtual environment. PETSc and SLEPc are built from `main`, and pyadjoint, FIAT and UFL are installed in editable mode from their `main` branches at `/opt/pyadjoint-ad`, `/opt/firedrake-fiat` and `/opt/fenics-ufl`.
+
+The Dockerfile accepts the following build arguments:
+
+| Argument | Default | Description |
+| --- | --- | --- |
+| `FIREDRAKE_TAG` | `dev-main` | Tag of the vanilla image: `dev-main` (latest `main`), `dev-release` (latest commit of the release branch) or a release such as `2026.10.0` |
+| `SCALAR_TYPE` | `default` | `default` (real) or `complex` (uses `firedrake-vanilla-complex`) |
+
+The main devcontainer sets these in the `build.args` of `.devcontainer/main/devcontainer.json`; change `FIREDRAKE_TAG` there to use another branch or release. The devcontainer builds with `--pull`, so *Rebuild Container* uses the latest `dev-main`. With `docker build`, add `--pull` yourself; otherwise Docker reuses the copy of `dev-main` it pulled before.
+
+To build the development image:
+````
+docker build --pull -t devtag-main:1.0 -f docker/main/Dockerfile --target spyro_development docker/main
+docker build --pull -t devtag-main:1.0 -f docker/main/Dockerfile --target spyro_development \
+    --build-arg FIREDRAKE_TAG=dev-release docker/main
+````
+
+#### Editing FIAT
+
+In the `dev-main` image, FIAT is an editable install at `/opt/firedrake-fiat` (a git checkout), so edits there are used directly by Firedrake and spyro. After changing FIAT, clear Firedrake's code-generation caches so that kernels are regenerated:
+````
+firedrake-clean
+````
+
+With `docker run`, changes to `/opt/firedrake-fiat` are lost when the container is removed. To keep them, mount a volume over it (for example `-v spyro-fiat:/opt/firedrake-fiat`; Docker fills a new named volume with the image's FIAT checkout on first use). The main devcontainer (`.devcontainer/main/devcontainer.json`) already does this, so FIAT changes survive rebuilding the container. Remove that volume to start again from a fresh FIAT checkout. Note that the volume keeps the FIAT checkout even when the image is rebuilt, so update it with `git pull` in `/opt/firedrake-fiat` when Firedrake `main` requires a newer FIAT.
+
+To work on FIAT from a checkout on the host instead, mount it and reinstall it in editable mode inside the container:
+````
+docker run --shm-size=2g -v $PWD:/home/shared/spyro -v /path/to/fiat:/home/shared/fiat -it devtag-main:1.0
+python3 -m pip install --editable /home/shared/fiat
+````
+
+### Development and testing
+
+Clone the repository, build one of the development images (see above), and start a container with your checkout mounted:
 ````
 git clone git@github.com:NDF-Poli-USP/spyro.git
 cd spyro
 git checkout <your_branch>
-docker build -t devtag:1.0 -f docker/Dockerfile --target spyro_development docker
-docker build -t devtag:1.0 -f docker/Dockerfile --build-arg FIREDRAKE_VERSION=2026.10.0 --target spyro_development docker
+docker run --shm-size=2g -v $PWD:/home/shared/spyro -it devtag:1.0
 ````
 
-Then, start a container and share your local repository:
+Then install spyro from the checkout:
 ````
-docker run -v $PWD:/home/shared/spyro -it devtag:1.0
+cd /home/shared/spyro/
+python3 -m pip install -e '.[dev]'
 ````
 
-For running the automated tests:
+To run the automated tests:
 ````
-cd shared/spyro/
 python3 -m pytest tests/on_one_core/
 mpiexec -n 6 python3 -m pytest tests/parallel/
 ````
