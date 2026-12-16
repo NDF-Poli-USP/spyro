@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 import spyro
+from spyro.utils.typing import AdjointType
 
 FINAL_TIME = 0.4
 DT = 0.002
@@ -76,3 +77,30 @@ def test_windowed_functional_matches_traces() -> None:
     expected = 0.5 * DT * float((weights[:, None] * residual**2).sum())
     assert float(wave.functional_value) == pytest.approx(expected, rel=1e-10)
     wave.automated_adjoint.clear_tape()
+
+
+def test_boolean_window_of_the_implemented_adjoint() -> None:
+    """A boolean window weights the after-solve misfit as its float copy.
+
+    The two-level pilot hands spyro its boolean window, so that no float copy
+    of a record-sized array is made; the misfit and the functional must be
+    those of the float window.
+    """
+    observed = build_wave(2.0)
+    observed.forward_solve()
+    record = observed.forward_solution_receivers
+    mask = np.random.default_rng(5).random(record.shape) > 0.4
+
+    results = []
+    for window in (mask.astype(float), mask):
+        wave = build_wave(1.8)
+        wave.real_shot_record = record
+        wave.misfit_window = window
+        wave.enable_implemented_adjoint(adjoint_type=AdjointType.UFL_DERIVED_ADJOINT)
+        wave.store_forward_time_steps = False
+        wave.enable_compute_functional()
+        wave.forward_solve()
+        expected = mask * (record - wave.forward_solution_receivers)
+        np.testing.assert_allclose(wave.misfit, expected, rtol=0.0, atol=0.0)
+        results.append(float(wave.functional_value))
+    assert results[1] == results[0]

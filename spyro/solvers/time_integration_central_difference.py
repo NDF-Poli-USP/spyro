@@ -219,10 +219,10 @@ def _propagate_forward_central_difference(wave, source_ids):
     wave.forward_solution_receivers = usol_recv
 
     if functional_mode is FunctionalEvaluationMode.AFTER_SOLVE:
-        wave.misfit = real_shot_record - usol_recv
+        wave.misfit = np.subtract(real_shot_record, usol_recv)
         if wave.misfit_window is not None:
-            wave.misfit = wave.misfit * _per_component(
-                wave.misfit_window, wave.misfit)
+            # In place: the window adds no temporary as large as the record.
+            wave.misfit *= _per_component(wave.misfit_window, wave.misfit)
         J = utils.compute_functional(wave, wave.misfit)
 
     if compute_functional:
@@ -268,7 +268,8 @@ def _per_component(weights, record: np.ndarray) -> np.ndarray:
     Parameters
     ----------
     weights : array_like
-        Weights shaped like a scalar record, ``(..., n_receivers)``.
+        Weights shaped like a scalar record, ``(..., n_receivers)``; a boolean
+        mask selects samples.
     record : numpy.ndarray
         Record of the same leading shape, with a trailing component axis for
         a vector (elastic) wave.
@@ -276,9 +277,11 @@ def _per_component(weights, record: np.ndarray) -> np.ndarray:
     Returns
     -------
     numpy.ndarray
-        ``weights`` with a trailing axis per extra dimension of ``record``.
+        A view of ``weights``, in its own dtype, with a trailing axis per extra
+        dimension of ``record``.
     """
-    weights = np.asarray(weights, dtype=float)
+    # No float copy: a record-sized window would add a record on every rank.
+    weights = np.asarray(weights)
     return weights.reshape(weights.shape + (1,) * (np.ndim(record) - weights.ndim))
 
 

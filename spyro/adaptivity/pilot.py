@@ -95,6 +95,8 @@ Window = Callable[[np.ndarray, int], np.ndarray]
 #: ``field(z, x)`` in 2D, ``field(z, x, y)`` in 3D, returns a material
 #: property at the points.
 Field = Callable[..., np.ndarray]
+#: Time steps per block of the trace error sums.
+TRACE_ERROR_BLOCK = 256
 
 
 @dataclass
@@ -441,6 +443,29 @@ def _align_members(
             aligned[shot] = np.empty_like(value)
             aligned[shot][order] = value
     return aligned
+
+
+def _trapezoidal_energy(record: np.ndarray) -> float:
+    """Sum over the receivers of the trapezoidal time integral of a squared record.
+
+    Equal to ``np.sum(np.trapezoid(record**2, axis=0))`` with a unit step, but
+    without the squared copy of the record.
+
+    Parameters
+    ----------
+    record : numpy.ndarray
+        ``(steps, n_receivers)``, with a trailing component axis for a vector
+        record.
+
+    Returns
+    -------
+    float
+        :math:`\\sum_r \\sum_n w_n\\, d_{n,r}^2`, with :math:`w_n = 1` and
+        :math:`1/2` at the first and last step.
+    """
+    rows = np.ascontiguousarray(record).reshape(len(record), -1)
+    total = float(np.einsum("ij,ij->", rows, rows))
+    return total - 0.5 * float(rows[0] @ rows[0] + rows[-1] @ rows[-1])
 
 
 class InterpolationError:
@@ -1183,9 +1208,17 @@ class TwoLevelPilot:
         d_fine = fine.forward_solution_receivers
         # A vector record has a trailing component axis.
         mask = mask.reshape(mask.shape + (1,) * (np.ndim(d_fine) - mask.ndim))
-        difference = np.where(mask, d_coarse - d_fine, 0.0)
-        reference = np.where(mask, d_fine, 0.0)
-        return float(np.linalg.norm(difference) / np.linalg.norm(reference))
+        # Summed over blocks of time steps, so that no temporary is as large
+        # as a record.
+        difference, reference = 0.0, 0.0
+        for start in range(0, len(d_fine), TRACE_ERROR_BLOCK):
+            rows = slice(start, start + TRACE_ERROR_BLOCK)
+            window, fine_rows = mask[rows], d_fine[rows]
+            difference += float(
+                np.sum(np.where(window, d_coarse[rows] - fine_rows, 0.0) ** 2)
+            )
+            reference += float(np.sum(np.where(window, fine_rows, 0.0) ** 2))
+        return float(np.sqrt(difference) / np.sqrt(reference))
 
     def _prolonged_record(
         self, fine: AcousticWave | IsotropicWave, steps: int
@@ -1386,7 +1419,9 @@ class TwoLevelPilot:
             )
 
         fine.real_shot_record = record
-        fine.misfit_window = mask.astype(float)
+        # spyro reads the window one row at a time: a boolean mask serves, and
+        # a float copy would add a full record on every process.
+        fine.misfit_window = mask
         fine.enable_implemented_adjoint(
             adjoint_type=AdjointType.UFL_DERIVED_ADJOINT)
         # Only the adjoint is needed, not a gradient: no forward states.
@@ -1482,10 +1517,7 @@ class TwoLevelPilot:
 
         # The stored wave functional is summed across ensemble members.
         # The DWR identity of this source needs its local misfit norm.
-        trace_misfit = np.asarray(fine.misfit)
-        functional = (
-            0.5 * float(fine.dt) * float(np.sum(np.trapezoid(trace_misfit**2, axis=0)))
-        )
+        functional = 0.5 * float(fine.dt) * _trapezoidal_energy(np.asarray(fine.misfit))
         if fine.point_source_in_form:
             # The residual is localized without the point source, whose term
             # the identity adds separately. backward_wave_propagator switches
