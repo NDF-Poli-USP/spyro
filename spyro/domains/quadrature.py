@@ -283,6 +283,102 @@ def kmv_stiffness_rule(dimension: int, degree: int) -> finat.quadrature.Quadratu
     return finat.quadrature.QuadratureRule(finat.point_set.PointSet(points), weights)
 
 
+def kmv_facet_points_and_weights(
+    dimension: int, degree: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the points and weights of the lumped facet rule of a KMV simplex.
+
+    The points are the nodes of the KMV simplex on a facet, and the weight of each
+    point is the integral over the facet of the basis function of its node. The
+    boundary mass matrix integrated with this rule is the row-sum lumped boundary
+    mass matrix: it is diagonal, as the KMV mass matrix of the cell.
+
+    Parameters
+    ----------
+    dimension : int
+        Dimension of the simplex: 2 for the triangle, 3 for the tetrahedron.
+    degree : int
+        Degree of the KMV simplex.
+
+    Returns
+    -------
+    points : numpy.ndarray
+        The nodes on the reference facet, of shape ``(n, dimension - 1)``.
+    weights : numpy.ndarray
+        The weights of the points, of shape ``(n,)``.
+
+    Notes
+    -----
+    The nodes are those of the facet opposite the last vertex of the reference
+    simplex, where the last coordinate vanishes, so the other coordinates are
+    those of the reference facet. The node set is invariant under the symmetries
+    of the facet, so the rule does not depend on the facet orientation.
+    """
+    cell = FIAT.ufc_simplex(dimension)
+    element = FIAT.KongMulderVeldhuizen(cell, degree)
+    nodes = np.array([next(iter(ell.get_point_dict())) for ell in element.dual_basis()])
+    on_facet = np.isclose(nodes[:, -1], 0.0, rtol=0, atol=1e-12)
+    # The basis functions have the embedded degree of the element on the facet
+    facet_rule = FIAT.create_quadrature(
+        FIAT.ufc_simplex(dimension - 1), element.degree()
+    )
+    facet_points = facet_rule.get_points()
+    cell_points = np.hstack([facet_points, np.zeros((len(facet_points), 1))])
+    values = element.tabulate(0, cell_points)[(0,) * dimension][on_facet]
+    weights = values @ facet_rule.get_weights()
+    return nodes[on_facet, :-1], weights
+
+
+def kmv_facet_rule(dimension: int, degree: int) -> finat.quadrature.QuadratureRule:
+    """Return the lumped facet quadrature rule of a KMV simplex.
+
+    Parameters
+    ----------
+    dimension : int
+        Dimension of the simplex: 2 for the triangle, 3 for the tetrahedron.
+    degree : int
+        Degree of the KMV simplex.
+
+    Returns
+    -------
+    finat.quadrature.QuadratureRule
+        The rule of :func:`kmv_facet_points_and_weights`.
+    """
+    points, weights = kmv_facet_points_and_weights(dimension, degree)
+    return finat.quadrature.QuadratureRule(
+        finat.point_set.PointSet(points),
+        weights,
+        ref_el=FIAT.ufc_simplex(dimension - 1),
+    )
+
+
+def lumped_surface_quadrature_rule(V) -> dict:
+    """Return the boundary quadrature rule that lumps the boundary mass matrix.
+
+    A boundary term in the unknown of the next time step, such as the central
+    time derivative of a non-reflecting boundary condition, keeps the operator of
+    an explicit scheme diagonal only if its boundary mass matrix is diagonal.
+
+    Parameters
+    ----------
+    V : firedrake.FunctionSpace
+        Function space of the wave.
+
+    Returns
+    -------
+    dict
+        Measure keyword arguments of the rule: the rule of
+        :func:`kmv_facet_rule` on KMV simplices, and otherwise the boundary rule
+        of :func:`quadrature_rules`, which is the lumped Gauss-Lobatto-Legendre
+        rule of the spectral elements.
+    """
+    qr_x, _, qr_s = quadrature_rules(V)
+    if qr_x.get("scheme") == "KMV":
+        dimension = V.mesh().ufl_cell().topological_dimension
+        return {"scheme": kmv_facet_rule(dimension, qr_x["degree"])}
+    return qr_s
+
+
 # -------------------------- #
 # Spectral method - Gauss-Lobatto-Legendre rule
 # 1D

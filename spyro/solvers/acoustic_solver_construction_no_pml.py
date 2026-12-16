@@ -35,7 +35,9 @@ def build_acoustic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
     -----
     The stiffness term uses ``wave.stiffness_quadrature_rule``, which differs from
     ``quad_rule`` on KMV triangles and tetrahedra of degrees 2 to 4 (see
-    :func:`spyro.domains.quadrature.kmv_stiffness_rule`).
+    :func:`spyro.domains.quadrature.kmv_stiffness_rule`). The time derivative of
+    the non-reflecting boundary condition is a central difference, integrated with
+    ``wave.lumped_surface_quadrature_rule`` so the operator stays diagonal.
     """
     c = wave.c
     dt = wave.dt
@@ -58,12 +60,10 @@ def build_acoustic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
         le += -wave.sources.source_term(v_test, dx(**quad_rule))
 
     if wave.abc_active and not wave.abc_get_ref_model:
-        weak_expr_abc = dot((u_n - u_nm1) / dt, v_test)
-
-        f_abc = (1 / c) * weak_expr_abc
-        qr_s = wave.surface_quadrature_rule
-
         if wave.abc_type == AbsorbingBCsType.HYBRID:
+            weak_expr_abc = dot((u_n - u_nm1) / dt, v_test)
+            f_abc = (1 / c) * weak_expr_abc
+            qr_s = wave.surface_quadrature_rule
 
             # NRBC
             le += wave.cosHig * f_abc * ds(**qr_s)
@@ -78,6 +78,12 @@ def build_acoustic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
             )
 
         else:
+            # The central difference of the time derivative keeps the stability
+            # limit of the scheme without the boundary term, which the backward
+            # difference about halves. The lumped boundary rule keeps the operator
+            # diagonal, as the boundary term is in the unknown u_trial.
+            f_abc = (1 / c) * dot((u_trial - u_nm1) / (2 * dt), v_test)
+            qr_s = wave.lumped_surface_quadrature_rule
             if wave.absorb_top:
                 le += f_abc * ds(1, **qr_s)
             if wave.absorb_bottom:
