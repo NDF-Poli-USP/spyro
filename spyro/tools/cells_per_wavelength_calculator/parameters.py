@@ -80,6 +80,11 @@ class CpwParameters(BaseModel):
     fixed_timestep : float or None
         Time step of every solve, given only with
         ``TimeStepCalculationType.FIXED``. Default is None.
+    timestep_eigensolver : str or None
+        `Modal_Solver` method computing the largest eigenvalue, e.g.
+        ``"KRYLOVSCH_CH"`` to solve the UFL forms with SLEPc, given only
+        with ``TimeStepCalculationType.EXACT``. Default is None, for the
+        default of :meth:`Wave.get_and_set_maximum_dt`.
     testing : bool
         Use a reduced acquisition, for faster tests. Default is False.
     save_reference : bool
@@ -125,6 +130,7 @@ class CpwParameters(BaseModel):
             else TimeStepCalculationType.FIXED
         )
     )
+    timestep_eigensolver: str | None = None
     testing: bool = False
     save_reference: bool = False
     load_reference: bool = False
@@ -165,8 +171,10 @@ class CpwParameters(BaseModel):
             If `mesh_frequency_factor` is not positive, both or neither of
             `accepted_error_threshold` and `threshold_discretization` are
             given, `fixed_timestep` is given without
-            `TimeStepCalculationType.FIXED` or missing with it, or
-            `reference_solution_file` does not end in `.npz`.
+            `TimeStepCalculationType.FIXED` or missing with it,
+            `timestep_eigensolver` is given without
+            `TimeStepCalculationType.EXACT`, or `reference_solution_file`
+            does not end in `.npz`.
         """
         validate_numeric(
             "mesh_frequency_factor", self.mesh_frequency_factor, lower_bound=0.0
@@ -183,6 +191,13 @@ class CpwParameters(BaseModel):
             raise ValueError(
                 "Give a timestep exactly when timestep_calculation is "
                 f"{TimeStepCalculationType.FIXED.value!r}."
+            )
+        if self.timestep_eigensolver is not None and (
+            self.timestep_calculation is not TimeStepCalculationType.EXACT
+        ):
+            raise ValueError(
+                "Give a timestep_eigensolver only when timestep_calculation is "
+                f"{TimeStepCalculationType.EXACT.value!r}."
             )
         # np.savez appends .npz to any other name, which a load would miss
         if self.reference_solution_file is not None and not (

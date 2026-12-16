@@ -105,7 +105,9 @@ def run(
         "velocity_profile_type": "homogeneous",
         "FEM_method_to_evaluate": method.value,
         "dimension": 2,
-        "timestep_calculation": "estimate",
+        # Largest eigenvalue of the UFL forms, solved with SLEPc
+        "timestep_calculation": "exact",
+        "timestep_eigensolver": "KRYLOVSCH_CH",
         "desired_degree": degree,
         "C_initial": cpw_initial,
         "C_max": cpw_max,

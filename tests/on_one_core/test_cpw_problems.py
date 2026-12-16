@@ -683,6 +683,93 @@ def test_parameters_infer_timestep_calculation(
     assert parameters.timestep_calculation is expected
 
 
+@pytest.mark.parametrize(
+    "timestep_settings",
+    [
+        {},
+        {"timestep_calculation": "estimate"},
+        {"timestep": 1e-3},
+    ],
+)
+def test_parameters_pair_timestep_eigensolver_with_exact(
+    timestep_settings: dict,
+) -> None:
+    """An eigensolver is given only when the time step is exact.
+
+    Parameters
+    ----------
+    timestep_settings : dict
+        Time step settings that are not exact.
+    """
+    with pytest.raises(ValueError, match="timestep_eigensolver"):
+        CpwParameters(
+            **{
+                **CALCULATOR_PARAMETERS,
+                **timestep_settings,
+                "timestep_eigensolver": "KRYLOVSCH_CH",
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "timestep_settings, expected",
+    [
+        ({"timestep_calculation": "estimate"}, (True, None)),
+        ({"timestep_calculation": "exact"}, (False, None)),
+        (
+            {"timestep_calculation": "exact", "timestep_eigensolver": "KRYLOVSCH_CH"},
+            (False, "KRYLOVSCH_CH"),
+        ),
+    ],
+)
+def test_set_time_step_passes_eigensolver(
+    timestep_settings: dict,
+    expected: tuple[bool, str | None],
+) -> None:
+    """The time step uses the estimate or the requested eigensolver.
+
+    Parameters
+    ----------
+    timestep_settings : dict
+        Time step settings of the calculator.
+    expected : tuple[bool, str or None]
+        Expected `estimate_max_eigenvalue` and `method` passed to
+        `get_and_set_maximum_dt`.
+    """
+    calculator = SimpleNamespace(
+        parameters=CpwParameters(**{**CALCULATOR_PARAMETERS, **timestep_settings})
+    )
+    received = {}
+
+    def get_and_set_maximum_dt(
+        fraction: float, estimate_max_eigenvalue: bool, method: str | None
+    ) -> float:
+        """Record the eigenvalue settings and return a time step.
+
+        Parameters
+        ----------
+        fraction : float
+            Fraction of the maximum time step, unused.
+        estimate_max_eigenvalue : bool
+            Whether the largest eigenvalue is estimated.
+        method : str or None
+            `Modal_Solver` method of the largest eigenvalue.
+
+        Returns
+        -------
+        float
+            A time step.
+        """
+        received["settings"] = (estimate_max_eigenvalue, method)
+        return 1e-3
+
+    wave = SimpleNamespace(get_and_set_maximum_dt=get_and_set_maximum_dt)
+
+    calculator_module.MeshingParameterCalculator._set_time_step(calculator, wave)
+
+    assert received["settings"] == expected
+
+
 def test_problem_requires_its_material() -> None:
     """A missing material parameter is named by its dictionary key."""
     with pytest.raises(ValueError, match="minimum_velocity_in_the_domain"):
