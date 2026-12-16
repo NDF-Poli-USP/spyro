@@ -14,7 +14,7 @@ def local_abc_form(wave):
         abc_active = abc_dict.get("status", False)
         if abc_active:
             abc_type = abc_dict.get("nrbc", {}).get("type", "Stacey")
-            dt_scheme = abc_dict.get("nrbc", {}).get("dt_scheme", "backward")
+            dt_scheme = abc_dict.get("nrbc", {}).get("dt_scheme", "central")
         else:
             return 0
 
@@ -33,7 +33,12 @@ def local_abc_form(wave):
     c_p = wave.c
     c_s = wave.c_s
 
-    qr_s = wave.surface_quadrature_rule
+    if dt_scheme == "central":
+        # The boundary terms are in the unknown, so the lumped rule keeps the
+        # operator diagonal
+        qr_s = wave.lumped_surface_quadrature_rule
+    else:
+        qr_s = wave.surface_quadrature_rule
 
     # Index of each coordinate
     iz = 0
