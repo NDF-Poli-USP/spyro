@@ -31,9 +31,8 @@ def quadrature_rules(V):
         Measure keyword arguments of the quadrature rule for the spatial domain.
     qr_k : dict
         Measure keyword arguments of the quadrature rule for the stiffness
-        matrix. On KMV tetrahedra of degrees 2 to 4 this is the rule of
-        :func:`kmv_tetrahedron_stiffness_rule`; on other KMV cells it is
-        ``qr_x``.
+        matrix. On KMV triangles and tetrahedra of degrees 2 to 4 this is the
+        rule of :func:`kmv_stiffness_rule`; on other KMV cells it is ``qr_x``.
     qr_s : dict
         Measure keyword arguments of the quadrature rule for the boundary of
         the spatial domain.
@@ -63,8 +62,9 @@ def quadrature_rules(V):
     elif family == {"Kong-Mulder-Veldhuizen"}:
         qr_x = {"scheme": "KMV", "degree": degree}
         qr_s = {}
-        if cell_geometry == tetrahedron and degree in KMV_TETRAHEDRON_STIFFNESS_ORBITS:
-            qr_k = {"scheme": kmv_tetrahedron_stiffness_rule(degree)}
+        dimension = cell_geometry.topological_dimension
+        if degree in KMV_STIFFNESS_ORBITS.get(dimension, {}):
+            qr_k = {"scheme": kmv_stiffness_rule(dimension, degree)}
         else:
             qr_k = qr_x
     elif cell_geometry in {
@@ -89,136 +89,197 @@ def quadrature_rules(V):
     return qr_x, qr_k, qr_s
 
 
-# Stiffness quadrature rules for the KMV tetrahedra of degrees 2, 3 and 4 (15, 32 and
-# 65 nodes): Tables 3, 4 and 6 of Geevers, Mulder and van der Vegt (2019). Each entry is
-# an orbit of points under the symmetries of the tetrahedron: its type, its weight and
-# the parameters of its barycentric generator.
-KMV_TETRAHEDRON_STIFFNESS_ORBITS = {
-    2: (
-        ("[3,1]", 0.01224884051939366, (0.09273525031089123,)),
-        ("[3,1]", 0.01878132095300264, (0.3108859192633006,)),
-        ("[2,2]", 0.007091003462846911, (0.04550370412564965,)),
-    ),
-    3: (
-        ("[3,1]", 0.008382813462606309, (0.08360982293995379,)),
-        ("[3,1]", 0.01062803097330636, (0.3195556046935656,)),
-        ("[2,1,1]", 0.005973459577178217, (0.06366100187501753, 0.3362519222398494)),
-        ("[4]", 0.01894177399687740, ()),
-    ),
-    4: (
-        ("[3,1]", 0.001137453809249273, (0.04091036488546224,)),
-        ("[3,1]", 0.006907244220995018, (0.1942594527940223,)),
-        ("[3,1]", 0.004458749819772567, (0.3166409312612929,)),
-        ("[2,2]", 0.001389883779363477, (0.02776256108257648,)),
-        ("[2,2]", 0.004236295194116969, (0.1022199785693040,)),
-        ("[2,1,1]", 0.001788418107829456, (0.03511432271187172, 0.2097218125202450)),
-        ("[2,1,1]", 0.003642034272731381, (0.1790174868402900, 0.03980830656880513)),
-        ("[2,1,1]", 0.001477531071582210, (0.4192720711456938, 0.008950317872961031)),
-    ),
+# Stiffness quadrature rules of the KMV simplices, indexed by the dimension and the
+# degree of the cell. Each entry is an orbit of points under the symmetries of the
+# simplex: its type (see :func:`simplex_orbit`), its weight and its parameters.
+# Triangles of degrees 2, 3 and 4 (7, 12 and 18 nodes): rules s2opt, s1 and s2opt of
+# Tables 2, 3 and 4 of Mulder (2026). Tetrahedra of degrees 2, 3 and 4 (15, 32 and 65
+# nodes): Tables 3, 4 and 6 of Geevers, Mulder and van der Vegt (2019).
+KMV_STIFFNESS_ORBITS = {
+    2: {
+        2: (
+            ("[2,1]", 0.0549758718276609338191632, (0.0915762135097707434595715,)),
+            ("[2,1]", 0.111690794839005732847504, (0.445948490915964886318329,)),
+        ),
+        3: (
+            ("[3]", 0.1125, ()),
+            ("[2,1]", 0.0629695902724135762978420, (0.101286507323456338800987,)),
+            ("[2,1]", 0.0661970763942530903688247, (0.470142064105115089770441,)),
+        ),
+        4: (
+            ("[2,1]", 0.00598871750086874787313223, (0.0248873175547711681618438,)),
+            ("[2,1]", 0.0645271001594989722247439, (0.240852354623800158854260,)),
+            ("[2,1]", 0.0399437127829381765035879, (0.474313723462548969585082,)),
+            (
+                "[1,1,1]",
+                0.0281035681116803850326013,
+                (0.0457724799258222965927693, 0.764938750987214477570869),
+            ),
+        ),
+    },
+    3: {
+        2: (
+            ("[3,1]", 0.01224884051939366, (0.09273525031089123,)),
+            ("[3,1]", 0.01878132095300264, (0.3108859192633006,)),
+            ("[2,2]", 0.007091003462846911, (0.04550370412564965,)),
+        ),
+        3: (
+            ("[3,1]", 0.008382813462606309, (0.08360982293995379,)),
+            ("[3,1]", 0.01062803097330636, (0.3195556046935656,)),
+            (
+                "[2,1,1]",
+                0.005973459577178217,
+                (0.06366100187501753, 0.3362519222398494),
+            ),
+            ("[4]", 0.01894177399687740, ()),
+        ),
+        4: (
+            ("[3,1]", 0.001137453809249273, (0.04091036488546224,)),
+            ("[3,1]", 0.006907244220995018, (0.1942594527940223,)),
+            ("[3,1]", 0.004458749819772567, (0.3166409312612929,)),
+            ("[2,2]", 0.001389883779363477, (0.02776256108257648,)),
+            ("[2,2]", 0.004236295194116969, (0.1022199785693040,)),
+            (
+                "[2,1,1]",
+                0.001788418107829456,
+                (0.03511432271187172, 0.2097218125202450),
+            ),
+            (
+                "[2,1,1]",
+                0.003642034272731381,
+                (0.1790174868402900, 0.03980830656880513),
+            ),
+            (
+                "[2,1,1]",
+                0.001477531071582210,
+                (0.4192720711456938, 0.008950317872961031),
+            ),
+        ),
+    },
 }
 
 
-def tetrahedron_orbit(orbit_type: str, parameters: tuple[float, ...]) -> list[tuple]:
-    """Return the points of an orbit under the symmetries of the reference tetrahedron.
+def simplex_orbit(
+    orbit_type: str, parameters: tuple[float, ...]
+) -> list[tuple[float, ...]]:
+    """Return the points of an orbit under the symmetries of a reference simplex.
+
+    An orbit of type ``[n1,...,nk]``, with ``n1 + ... + nk`` the number of vertices
+    of the simplex, is generated by the point whose barycentric coordinates are
+    ``a1`` repeated ``n1`` times up to ``ak`` repeated ``nk`` times. The parameters
+    are ``a1`` to ``a(k-1)``, and ``ak`` follows from the barycentric coordinates
+    summing to one. This is the notation of Mulder (2026), Section 2.2, and of
+    Geevers, Mulder and van der Vegt (2019), Table 2.
 
     Parameters
     ----------
     orbit_type : str
-        Orbit type of Geevers, Mulder and van der Vegt (2019), Table 2: ``"[4]"``
-        (centre), ``"[3,1]"``, ``"[2,2]"`` or ``"[2,1,1]"``.
+        Orbit type, such as ``"[3]"``, ``"[2,1]"`` or ``"[1,1,1]"`` on the triangle
+        and ``"[4]"``, ``"[3,1]"``, ``"[2,2]"`` or ``"[2,1,1]"`` on the
+        tetrahedron.
     parameters : tuple of float
-        Parameters of the barycentric generator: none for ``"[4]"``, ``(c,)`` for
-        ``(c, c, c, 1 - 3c)``, ``(d,)`` for ``(d, d, 1/2 - d, 1/2 - d)`` and
-        ``(f1, f2)`` for ``(f1, f1, f2, 1 - 2 f1 - f2)``.
+        The barycentric coordinates ``a1`` to ``a(k-1)`` of the generator.
 
     Returns
     -------
-    list of tuple
-        Distinct points of the orbit in the coordinates of the reference
-        tetrahedron with vertices at the origin and the unit vectors, sorted.
+    list of tuple of float
+        Distinct points of the orbit in the coordinates of the reference simplex
+        with vertices at the origin and the unit vectors, sorted.
 
     Raises
     ------
     ValueError
-        If ``orbit_type`` is not one of the supported types.
+        If ``orbit_type`` is malformed or does not match the number of
+        ``parameters``.
     """
-    generators = {
-        "[4]": lambda: (0.25, 0.25, 0.25, 0.25),
-        "[3,1]": lambda c: (c, c, c, 1 - 3 * c),
-        "[2,2]": lambda d: (d, d, 0.5 - d, 0.5 - d),
-        "[2,1,1]": lambda f1, f2: (f1, f1, f2, 1 - 2 * f1 - f2),
-    }
-    if orbit_type not in generators:
-        raise ValueError(f"Unknown orbit type {orbit_type!r}")
-    barycentric = generators[orbit_type](*parameters)
-    # The last three barycentric coordinates are the reference coordinates
+    multiplicities = [int(n) for n in orbit_type.strip("[]").split(",")]
+    if len(parameters) != len(multiplicities) - 1:
+        raise ValueError(
+            f"Orbit type {orbit_type!r} needs {len(multiplicities) - 1} parameters"
+        )
+    last = 1 - sum(n * a for n, a in zip(multiplicities, parameters))
+    values = (*parameters, last / multiplicities[-1])
+    barycentric = [a for n, a in zip(multiplicities, values) for _ in range(n)]
+    # The last barycentric coordinates are the reference coordinates
     return sorted({b[1:] for b in itertools.permutations(barycentric)})
 
 
-def kmv_tetrahedron_stiffness_points_and_weights(
-    degree: int,
+def kmv_stiffness_points_and_weights(
+    dimension: int, degree: int
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return the points and weights of the stiffness rule of a KMV tetrahedron.
+    """Return the points and weights of the stiffness rule of a KMV simplex.
 
-    The rules of Geevers, Mulder and van der Vegt [1]_ are exact for the products of
-    the polynomials of degree ``degree - 1`` with the derivatives of the KMV space,
-    have positive weights and are free of spurious modes. These conditions give the
-    optimal convergence rate, with fewer points than the KMV rule of the mass matrix.
+    The rules of Mulder [1]_ for the triangle and of Geevers, Mulder and van der
+    Vegt [2]_ for the tetrahedron are exact for the products of the polynomials of
+    degree ``degree - 1`` with the derivatives of the KMV space, have positive
+    weights and are free of spurious modes. These conditions give the optimal
+    convergence rate, with fewer points than the KMV rule of the mass matrix.
 
     Parameters
     ----------
+    dimension : int
+        Dimension of the simplex: 2 for the triangle, 3 for the tetrahedron.
     degree : int
-        Degree of the KMV tetrahedron: 2, 3 or 4.
+        Degree of the KMV simplex: 2, 3 or 4.
 
     Returns
     -------
     points : numpy.ndarray
-        The 14, 21 or 60 points on the reference tetrahedron, of shape ``(n, 3)``.
+        The 6, 7 or 15 points on the reference triangle, or the 14, 21 or 60
+        points on the reference tetrahedron, of shape ``(n, dimension)``.
     weights : numpy.ndarray
         The weights of the points, of shape ``(n,)``.
 
     Raises
     ------
     ValueError
-        If no stiffness rule is available for ``degree``.
+        If no stiffness rule is available for ``dimension`` and ``degree``.
 
     References
     ----------
-    .. [1] S. Geevers, W. A. Mulder and J. J. W. van der Vegt, "Efficient quadrature
+    .. [1] W. A. Mulder, "Quadrature rules for the mass and stiffness matrices of
+       finite elements for the wave equation on the 2-, 3- and 4-simplex", 2026,
+       arXiv:2607.04995.
+    .. [2] S. Geevers, W. A. Mulder and J. J. W. van der Vegt, "Efficient quadrature
        rules for computing the stiffness matrices of mass-lumped tetrahedral
        elements for linear wave problems", SIAM J. Sci. Comput., 2019,
        doi:10.1137/18M1198557.
     """
-    if degree not in KMV_TETRAHEDRON_STIFFNESS_ORBITS:
-        raise ValueError(f"No KMV tetrahedron stiffness rule of degree {degree}")
+    orbits = KMV_STIFFNESS_ORBITS.get(dimension, {})
+    if degree not in orbits:
+        raise ValueError(
+            f"No KMV stiffness rule of degree {degree} in dimension {dimension}"
+        )
     points = []
     weights = []
-    for orbit_type, weight, parameters in KMV_TETRAHEDRON_STIFFNESS_ORBITS[degree]:
-        orbit = tetrahedron_orbit(orbit_type, parameters)
+    for orbit_type, weight, parameters in orbits[degree]:
+        orbit = simplex_orbit(orbit_type, parameters)
         points.extend(orbit)
         weights.extend([weight] * len(orbit))
     return np.asarray(points), np.asarray(weights)
 
 
-def kmv_tetrahedron_stiffness_rule(degree: int) -> finat.quadrature.QuadratureRule:
-    """Return the stiffness quadrature rule of a KMV tetrahedron.
+def kmv_stiffness_rule(dimension: int, degree: int) -> finat.quadrature.QuadratureRule:
+    """Return the stiffness quadrature rule of a KMV simplex.
 
     Parameters
     ----------
+    dimension : int
+        Dimension of the simplex: 2 for the triangle, 3 for the tetrahedron.
     degree : int
-        Degree of the KMV tetrahedron: 2, 3 or 4.
+        Degree of the KMV simplex: 2, 3 or 4.
 
     Returns
     -------
     finat.quadrature.QuadratureRule
-        The rule of :func:`kmv_tetrahedron_stiffness_points_and_weights`.
+        The rule of :func:`kmv_stiffness_points_and_weights`.
 
     Raises
     ------
     ValueError
-        If no stiffness rule is available for ``degree``.
+        If no stiffness rule is available for ``dimension`` and ``degree``.
     """
-    points, weights = kmv_tetrahedron_stiffness_points_and_weights(degree)
+    points, weights = kmv_stiffness_points_and_weights(dimension, degree)
     return finat.quadrature.QuadratureRule(finat.point_set.PointSet(points), weights)
 
 
