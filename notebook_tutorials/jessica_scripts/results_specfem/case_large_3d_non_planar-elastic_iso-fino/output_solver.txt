@@ -1,0 +1,501 @@
+ **********************************************
+ **** Specfem 3-D Solver - MPI version f90 ****
+ **********************************************
+
+ Running Git package version of the code: v4.1.1-1-g7a1c7645
+ which is Git 7a1c76454396f8dd2f5a67ea524ca372e2c91993
+ dating 2024-03-15 21:54:40 +0100
+
+
+
+
+ There are           16  MPI processes
+ Processes are numbered from 0 to           15
+
+ There is a total of           16  slices
+
+  NDIM =            3
+
+  NGLLX =            5
+  NGLLY =            5
+  NGLLZ =            5
+
+ using single precision for the calculations
+
+ smallest and largest possible floating-point numbers are:    1.17549435E-38   3.40282347E+38
+
+ velocity model:   default 
+
+ Reading mesh databases...
+   reads binary mesh files: proc***_external_mesh.bin
+   from directory         : ./OUTPUT_FILES/DATABASES_MPI
+
+   simulation w/ acoustic    domain:  T
+   simulation w/ elastic     domain:  T
+   simulation w/ poroelastic domain:  F
+
+   slice 0 has:
+   number of elements acoustic   :       27648
+   number of elements elastic    :       18144
+   number of elements poroelastic:           0
+   done
+
+   total acoustic elements    :      442368
+   total elastic elements     :      290304
+   total poroelastic elements :           0
+
+ Mesh resolution:
+
+ ********
+ minimum and maximum number of elements
+ and points in the CUBIT + SCOTCH mesh:
+
+ NSPEC_global_min =        45792
+ NSPEC_global_max =        45792
+ NSPEC_global_max / NSPEC_global_min imbalance =    1.00000000      =    0.00000000      %
+ NSPEC_global_sum =       732672
+
+ NGLOB_global_min =      3002257
+ NGLOB_global_max =      3002257
+ NGLOB_global_max / NGLOB_global_min imbalance =    1.00000000      =    0.00000000      %
+ NGLOB_global_sum =     48036112
+
+ If you have elements of a single type (all acoustic, all elastic, all poroelastic, and without CPML)
+ in the whole mesh, then there should be no significant imbalance in the above numbers.
+ Otherwise, it is normal to have imbalance in elements and points because the domain decomposer
+ compensates for the different cost of different elements by partitioning them unevenly among processes.
+ ********
+
+
+ ********
+ Model: P   velocity min,max =    1499.99988       3400.00000    
+ Model: S   velocity min,max =    0.00000000       1963.00000    
+
+ Model: Poisson's ratio min,max =   0.249996528      0.500000000    
+ ********
+
+ *********************************************
+ *** Verification of simulation parameters ***
+ *********************************************
+
+ *** Xmin and Xmax of the model =    0.00000000       3000.00000    
+ *** Ymin and Ymax of the model =    0.00000000       3000.00000    
+ *** Zmin and Zmax of the model =   -3000.00000       0.00000000    
+
+ *** Max GLL point distance =    20.5534344    
+ *** Min GLL point distance =    2.60815430    
+ *** Max/min ratio =    7.88045168    
+
+ *** Max element size =    62.7915306    
+ *** Min element size =    15.1042480    
+ *** Max/min ratio =    4.15720987    
+
+ *** Minimum period resolved =    3.99844162E-02
+ *** Maximum suggested time step =    3.80000012E-04
+
+ *** for DT :    2.9999999999999997E-004
+ *** Max stability for wave velocities =   0.391081154    
+
+ Elapsed time for checking mesh resolution in seconds =    5.2260606000000001E-002
+ saving VTK files for Courant number and minimum period
+
+
+ ******************************************
+ There is a total of           16  slices
+ ******************************************
+
+
+ kd-tree:
+   total data points:      1236384
+   theoretical   number of nodes:      2472758
+                tree memory size:    75.4625854     MB
+   actual        number of nodes:      2472767
+                tree memory size:    75.4628601     MB
+   maximum depth   :           23
+   creation timing :   0.489316940     (s)
+
+
+ sources:            1
+
+ ********************
+  locating sources
+ ********************
+
+ reading source information from ./DATA/FORCESOLUTION file
+
+ no UTM projection
+
+
+ source #            1
+   source located in slice            5
+                  in element        21024
+                  in acoustic domain
+
+   using force point source: 
+     xi coordinate of source in that element:    1.0000000000000000     
+     eta coordinate of source in that element:    1.0000000000000000     
+     gamma coordinate of source in that element:   0.59999999999999765     
+
+     component of direction vector in East direction:    0.00000000    
+     component of direction vector in North direction:    0.00000000    
+     component of direction vector in Vertical direction:   -1.00000000    
+
+     nu1 =    1.00000000       0.00000000       0.00000000    
+     nu2 =    0.00000000       1.00000000       0.00000000    
+     nu3 =    0.00000000       0.00000000       1.00000000    
+
+     at (x,y,z) coordinates =    1500.0000000000000        1500.0000000000000       -1350.0000000000000     
+
+   source time function:
+     using Ricker source time function
+
+     using a source of dominant frequency    10.000000000000000     
+     t0_ricker =   0.12000000000000000      tshift_src =    0.0000000000000000     
+
+     lambda_S at dominant frequency =    173.20507812500000     
+     lambda_S at highest significant frequency =    69.282031250000003     
+
+     half duration in frequency:    10.000000000000000       seconds**(-1)
+
+     time shift:    0.0000000000000000       seconds
+
+   magnitude of the source:
+     factor =    10000000000.000000     
+
+   original (requested) position of the source:
+
+             latitude:    1500.0000000000000     
+            longitude:    1500.0000000000000     
+
+                x:    1500.0000000000000     
+                y:    1500.0000000000000     
+            depth:    1.3500000000000001       km
+   topo elevation:    0.0000000000000000     
+
+   position of the source that will be used:
+
+                x:    1500.0000000000000     
+                y:    1500.0000000000000     
+            depth:    1.3500000000000001       km
+                z:   -1350.0000000000000     
+
+   error in location of the source:    0.00000000      m
+
+
+
+ maximum error in location of the sources:    0.00000000      m
+
+
+ Elapsed time for detection of sources in seconds =    2.41129082E-02
+
+ End of source detection - done
+
+
+ receivers:
+
+   there are            2  stations in file ./DATA/STATIONS
+   saving            2  stations inside the model in file ./DATA/STATIONS_FILTERED
+   excluding            0  stations located outside the model
+
+   Total number of receivers =            2
+
+
+ ********************
+  locating receivers
+ ********************
+
+ reading receiver information from ./DATA/STATIONS_FILTERED file
+
+
+ station #            1     DB    RCV_FLUID
+      original latitude:    1490.00000    
+      original longitude:    1490.00000    
+      original x:    1490.00000    
+      original y:    1490.00000    
+      original depth:    1490.00000      m
+      horizontal distance:    1.41421352E-02
+      target x, y, z:    1490.00000       1490.00000      -1490.00000    
+      closest estimate found:    4.54747351E-13  m away
+
+      receiver located in slice            5
+                       in element        18720
+                       in acoustic domain
+      at coordinates: 
+      xi    =   0.36000000000000049     
+      eta   =   0.36000000000001059     
+      gamma =  -0.36539675453565978     
+      rotation matrix: 
+      nu1 =    1.00000000       0.00000000       0.00000000    
+      nu2 =    0.00000000       1.00000000       0.00000000    
+      nu3 =    0.00000000       0.00000000       1.00000000    
+      x:    1490.0000000000000     
+      y:    1490.0000000000005     
+      depth:    1490.0000000000000       m
+      z:   -1490.0000000000000     
+
+
+
+ station #            2     DB    RCV_SOLID
+      original latitude:    1490.00000    
+      original longitude:    1490.00000    
+      original x:    1490.00000    
+      original y:    1490.00000    
+      original depth:    1600.00000      m
+      horizontal distance:    1.41421352E-02
+      target x, y, z:    1490.00000       1490.00000      -1600.00000    
+      closest estimate found:    2.27373675E-13  m away
+
+      receiver located in slice            5
+                       in element        16416
+                       in elastic domain
+      at coordinates: 
+      xi    =   0.35999999999999766     
+      eta   =   0.35999999999999860     
+      gamma =   0.59493004594541288     
+      rotation matrix: 
+      nu1 =    1.00000000       0.00000000       0.00000000    
+      nu2 =    0.00000000       1.00000000       0.00000000    
+      nu3 =    0.00000000       0.00000000       1.00000000    
+      x:    1490.0000000000000     
+      y:    1490.0000000000000     
+      depth:    1599.9999999999998       m
+      z:   -1599.9999999999998     
+
+
+
+ maximum error in location of all the receivers:    4.54747351E-13  m
+
+ Elapsed time for receiver detection in seconds =    4.46060859E-02
+
+ End of receiver detection - done
+
+ found a total of            2  receivers in all the slices
+
+ source arrays:
+   number of sources is            1
+   size of source array                 =    1.43051147E-03 MB
+                                        =    1.39698386E-06 GB
+
+ seismograms:
+   seismograms written by all processes
+
+   Total number of simulation steps (NSTEP)                       =         3067
+   writing out seismograms at every NTSTEP_BETWEEN_OUTPUT_SEISMOS =          800
+   number of subsampling steps for seismograms                    =            1
+   Total number of samples for seismograms                        =         3067
+
+
+   maximum number of local receivers is            2  in slice            5
+   size of maximum seismogram array       =    3.66210938E-02 MB
+                                          =    3.57627869E-05 GB
+
+
+ Total number of samples for seismograms =         3067
+
+
+ Simulation setup:
+
+ incorporating acoustic simulation
+ incorporating elastic simulation
+   no poroelastic simulation
+
+   no attenuation
+   no anisotropy
+   no oceans
+   no gravity
+   no movie simulation
+
+
+ preparing mass matrices
+ preparing constants
+ preparing wavefields
+ preparing fault simulation
+   no dynamic faults
+   no kinematic faults
+   no fault simulation
+ preparing gravity
+   no gravity simulation
+ preparing Stacey absorbing boundaries
+ preparing optimized arrays
+   number of regular shaped elements  :            0
+   number of irregular shaped elements:        45792
+   fused array done
+   bandwidth test (STREAM TRIAD): 
+      memory accesses =    103.074310     MB
+      timing  min/max =    1.30628860E-02 s /    1.31156724E-02 s
+      timing      avg =    1.30871087E-02 s
+      bandwidth       =    7.69142437     GB/s
+
+
+ Elapsed time for preparing timerun in seconds =   0.37621663899999991     
+
+ ************
+  time loop
+ ************
+               scheme:         Newmark
+
+            time step:    3.00000014E-04  s
+ number of time steps:         3067
+ total simulated time:   0.920099974      seconds
+ start time: -0.119999997      seconds
+
+ All processes are synchronized before the time loop
+
+ Starting time iteration loop...
+
+ Time step #            5
+ Time:  -0.118799999      seconds
+ Elapsed time in seconds =   0.86029608400000024     
+ Elapsed time in hh:mm:ss =      0 h 00 m 00 s
+ Mean elapsed time per time step in seconds =   0.172059223    
+ Max norm displacement vector U in all slices (m) =    0.00000000    
+ Max norm pressure P in all slices (Pa) =    1779.26758    
+ Time steps done =            5  out of         3067
+ Time steps remaining =         3062
+ Estimated remaining time in seconds =    526.845337    
+ Estimated remaining time in hh:mm:ss =      0 h 08 m 46 s
+ Estimated total run time in seconds =    527.705627    
+ Estimated total run time in hh:mm:ss =      0 h 08 m 47 s
+ We have done   0.163025752     % of that
+ The run will finish approximately on (in local time): Wed Dec 16, 2026 11:33
+ ************************************************************
+ **** BEWARE: the above time estimates are not very reliable
+ **** because fewer than 100 iterations have been performed
+ ************************************************************
+
+ Time step #          500
+ Time:    2.96999998E-02  seconds
+ Elapsed time in seconds =    105.67757142400001     
+ Elapsed time in hh:mm:ss =      0 h 01 m 45 s
+ Mean elapsed time per time step in seconds =   0.211355150    
+ Max norm displacement vector U in all slices (m) =    3.11938902E-06
+ Max norm pressure P in all slices (Pa) =    813912.250    
+ Time steps done =          500  out of         3067
+ Time steps remaining =         2567
+ Estimated remaining time in seconds =    542.548645    
+ Estimated remaining time in hh:mm:ss =      0 h 09 m 02 s
+ Estimated total run time in seconds =    648.226196    
+ Estimated total run time in hh:mm:ss =      0 h 10 m 48 s
+ We have done    16.3025761     % of that
+ The run will finish approximately on (in local time): Wed Dec 16, 2026 11:35
+
+ Writing the seismograms
+ Total number of time steps written:          800
+ Writing the seismograms in parallel took    1.86186433E-02  seconds
+
+ Time step #         1000
+ Time:   0.179700002      seconds
+ Elapsed time in seconds =    211.53777538800000     
+ Elapsed time in hh:mm:ss =      0 h 03 m 31 s
+ Mean elapsed time per time step in seconds =   0.211537778    
+ Max norm displacement vector U in all slices (m) =    3.47264067E-05
+ Max norm pressure P in all slices (Pa) =    10017.9150    
+ Time steps done =         1000  out of         3067
+ Time steps remaining =         2067
+ Estimated remaining time in seconds =    437.248596    
+ Estimated remaining time in hh:mm:ss =      0 h 07 m 17 s
+ Estimated total run time in seconds =    648.786377    
+ Estimated total run time in hh:mm:ss =      0 h 10 m 48 s
+ We have done    32.6051521     % of that
+ The run will finish approximately on (in local time): Wed Dec 16, 2026 11:35
+
+ Time step #         1500
+ Time:   0.329699993      seconds
+ Elapsed time in seconds =    317.39733546600002     
+ Elapsed time in hh:mm:ss =      0 h 05 m 17 s
+ Mean elapsed time per time step in seconds =   0.211598217    
+ Max norm displacement vector U in all slices (m) =    2.85814676E-05
+ Max norm pressure P in all slices (Pa) =    6008.83838    
+ Time steps done =         1500  out of         3067
+ Time steps remaining =         1567
+ Estimated remaining time in seconds =    331.574402    
+ Estimated remaining time in hh:mm:ss =      0 h 05 m 31 s
+ Estimated total run time in seconds =    648.971741    
+ Estimated total run time in hh:mm:ss =      0 h 10 m 48 s
+ We have done    48.9077263     % of that
+ The run will finish approximately on (in local time): Wed Dec 16, 2026 11:36
+
+ Writing the seismograms
+ Total number of time steps written:         1600
+ Writing the seismograms in parallel took    1.68571714E-02  seconds
+
+ Time step #         2000
+ Time:   0.479699999      seconds
+ Elapsed time in seconds =    423.27570378300004     
+ Elapsed time in hh:mm:ss =      0 h 07 m 03 s
+ Mean elapsed time per time step in seconds =   0.211637855    
+ Max norm displacement vector U in all slices (m) =    1.32246705E-05
+ Max norm pressure P in all slices (Pa) =    6419.22217    
+ Time steps done =         2000  out of         3067
+ Time steps remaining =         1067
+ Estimated remaining time in seconds =    225.817581    
+ Estimated remaining time in hh:mm:ss =      0 h 03 m 45 s
+ Estimated total run time in seconds =    649.093262    
+ Estimated total run time in hh:mm:ss =      0 h 10 m 49 s
+ We have done    65.2103043     % of that
+ The run will finish approximately on (in local time): Wed Dec 16, 2026 11:35
+
+ Writing the seismograms
+ Total number of time steps written:         2400
+ Writing the seismograms in parallel took    1.80703439E-02  seconds
+
+ Time step #         2500
+ Time:   0.629700005      seconds
+ Elapsed time in seconds =    529.12751580499992     
+ Elapsed time in hh:mm:ss =      0 h 08 m 49 s
+ Mean elapsed time per time step in seconds =   0.211651012    
+ Max norm displacement vector U in all slices (m) =    9.76273986E-06
+ Max norm pressure P in all slices (Pa) =    5674.81396    
+ Time steps done =         2500  out of         3067
+ Time steps remaining =          567
+ Estimated remaining time in seconds =    120.006119    
+ Estimated remaining time in hh:mm:ss =      0 h 02 m 00 s
+ Estimated total run time in seconds =    649.133606    
+ Estimated total run time in hh:mm:ss =      0 h 10 m 49 s
+ We have done    81.5128784     % of that
+ The run will finish approximately on (in local time): Wed Dec 16, 2026 11:35
+
+ Time step #         3000
+ Time:   0.779699981      seconds
+ Elapsed time in seconds =    634.96694617899993     
+ Elapsed time in hh:mm:ss =      0 h 10 m 34 s
+ Mean elapsed time per time step in seconds =   0.211655647    
+ Max norm displacement vector U in all slices (m) =    9.95305345E-06
+ Max norm pressure P in all slices (Pa) =    4441.76318    
+ Time steps done =         3000  out of         3067
+ Time steps remaining =           67
+ Estimated remaining time in seconds =    14.1809282    
+ Estimated remaining time in hh:mm:ss =      0 h 00 m 14 s
+ Estimated total run time in seconds =    649.147888    
+ Estimated total run time in hh:mm:ss =      0 h 10 m 49 s
+ We have done    97.8154526     % of that
+ The run will finish approximately on (in local time): Wed Dec 16, 2026 11:35
+
+ Time step #         3067
+ Time:   0.799799979      seconds
+ Elapsed time in seconds =    649.16204421099997     
+ Elapsed time in hh:mm:ss =      0 h 10 m 49 s
+ Mean elapsed time per time step in seconds =   0.211660266    
+ Max norm displacement vector U in all slices (m) =    9.92071000E-06
+ Max norm pressure P in all slices (Pa) =    4277.99365    
+ Time steps done =         3067  out of         3067
+ Time steps remaining =            0
+ Estimated remaining time in seconds =    0.00000000    
+ Estimated remaining time in hh:mm:ss =      0 h 00 m 00 s
+ Estimated total run time in seconds =    649.162048    
+ Estimated total run time in hh:mm:ss =      0 h 10 m 49 s
+ We have done    100.000000     % of that
+
+ Writing the seismograms
+ Total number of time steps written:         3067
+ Writing the seismograms in parallel took    1.42886275E-02  seconds
+
+ Time loop finished. Timing info:
+ Total elapsed time in seconds =    649.38692243799994     
+ Total elapsed time in hh:mm:ss =      0 h 10 m 49 s
+
+ finalizing simulation
+
+
+ End of the simulation
+

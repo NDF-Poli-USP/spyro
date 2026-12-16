@@ -48,6 +48,9 @@ class Sources(Delta_projector):
     source_measure : ufl.Measure or None
         Measure of the time-step form the source term was put in by
         :meth:`source_term`, also used by :meth:`update_spatial_function`.
+    source_space : firedrake.FunctionSpace
+        Space the source acts on: ``function_space``, or the subspace of the
+        projector when ``function_space`` is mixed.
 
     Methods
     -------
@@ -95,6 +98,11 @@ class Sources(Delta_projector):
         self._device_source_nodes = None
         self._device_source_weights = None
         self.source_measure = None
+        # In a mixed space the source only drives the field the projector was
+        # built on, the pressure of the coupled fluid-solid wave.
+        self.source_space = (
+            self.function_space if len(self.function_space) == 1 else self.space
+        )
         if wave.analysis == "transient":
             self.update_wavelet(wave)
         if np.isscalar(self.amplitude) or (self.amplitude.size <= 3):
@@ -193,12 +201,10 @@ class Sources(Delta_projector):
         Returns
         -------
         firedrake.Function
-            Function in :attr:`function_space`, set by
+            Function in :attr:`source_space`, set by
             :meth:`update_spatial_function`.
         """
-        return fire.Function(
-            self.function_space, name="source spatial function"
-        )
+        return fire.Function(self.source_space, name="source spatial function")
 
     def source_term(self, test_function: object, measure: object) -> object:
         """Return the point-source term of a time-step form.
@@ -274,7 +280,7 @@ class Sources(Delta_projector):
             raise ValueError(
                 "No form holds the point-source term: call source_term first."
             )
-        V = self.function_space
+        V = self.source_space
         mass = fire.inner(fire.TrialFunction(V), fire.TestFunction(V)) \
             * self.source_measure
         fire.solve(mass == self.source_cofunction(), self.spatial_function,
@@ -349,7 +355,7 @@ class Sources(Delta_projector):
         else:
             raise ValueError("Invalid wave type")
 
-        return fire.Cofunction(self.function_space.dual()).interpolate(
+        return fire.Cofunction(self.source_space.dual()).interpolate(
             fire.assemble(source_form)
         )
 

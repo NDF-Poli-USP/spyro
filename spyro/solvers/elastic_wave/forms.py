@@ -4,9 +4,19 @@ from firedrake import (Cofunction, Constant, LinearVariationalProblem,
                        as_matrix)
 
 from .local_abc import local_abc_form
+from ...version_control import topological_dimension
 
 
-def build_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule, abc_kwargs=None):
+def build_elastic_form(
+    wave,
+    u_trial,
+    v_test,
+    u_n,
+    u_nm1,
+    quad_rule,
+    abc_kwargs=None,
+    point_source: bool = True,
+):
     """Build the weak form of the isotropic elastic wave equation for one
     time step.
 
@@ -27,6 +37,12 @@ def build_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule, abc_kwargs=
         Displacement field at the previous time step.
     quad_rule : dict
         Quadrature rule for volume integration.
+    abc_kwargs : dict, optional
+        Keyword arguments passed on to `local_abc_form`.
+    point_source : bool, optional
+        Whether the form holds the vertex-only-mesh point source, when the
+        wave puts it in its forms. The solid of the coupled fluid-solid wave
+        does not: its source is in the fluid.
 
     Returns
     -------
@@ -48,9 +64,9 @@ def build_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule, abc_kwargs=
 
     F_s = 0
 
-    if wave.point_source_in_form:
+    if point_source and wave.point_source_in_form:
         F_s += wave.sources.source_term(v_test, dx(**quad_rule))
-        
+
     b = wave.body_forces
     if b is not None:
         F_s += dot(b, v_test) * dx(**quad_rule)
@@ -84,7 +100,7 @@ def build_anisotropic_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule,
     dt = Constant(wave.dt)
     rho = wave.rho
     Elastic_C = wave.Elastic_C
-    dim = v_test.function_space().mesh().topological_dimension()
+    dim = topological_dimension(v_test.function_space().mesh())
 
     def strain_vector(w):
         g = grad(w)
@@ -168,7 +184,7 @@ def elastic_without_pml(wave):
     dt = Constant(wave.dt)
     rho = wave.rho
 
-    dim = V.mesh().topological_dimension()
+    dim = topological_dimension(V.mesh())
 
     Elastic_C = wave.Elastic_C
 
@@ -211,6 +227,8 @@ def elastic_without_pml(wave):
     F_s = 0
     if getattr(wave, "body_forces", None) is not None:
         F_s += dot(wave.body_forces, v) * dx(**quad_rule)
+    if wave.point_source_in_form:
+        F_s += wave.sources.source_term(v, dx(**quad_rule))
 
     F_t = local_abc_form(wave)
 
@@ -255,7 +273,7 @@ def viscoelastic_without_pml(wave):
     zeta_list = wave.zeta_list
     y_list = wave.y_list
 
-    dim = V.mesh().topological_dimension()
+    dim = topological_dimension(V.mesh())
     voigt_size = 3 if dim == 2 else 6
 
     Elastic_C = wave.Elastic_C
@@ -303,6 +321,8 @@ def viscoelastic_without_pml(wave):
     F_s = 0
     if getattr(wave, "body_forces", None) is not None:
         F_s += dot(wave.body_forces, v) * dx(**quad_rule)
+    if wave.point_source_in_form:
+        F_s += wave.sources.source_term(v, dx(**quad_rule))
 
     F_t = local_abc_form(wave)
 

@@ -5,6 +5,7 @@ import numpy as np
 import ufl
 from ufl import conditional
 from ...utils.typing import WaveType
+from ...version_control import topological_dimension
 
 
 def create_strain_space(
@@ -40,7 +41,7 @@ def create_strain_space(
 
 
 def C_computation(self):
-    dim = self.function_space.mesh().topological_dimension()
+    dim = topological_dimension(self.function_space.mesh())
 
     if self.wave_type == WaveType.ISOTROPIC_ELASTIC:
         Elastic_C = C_isotropic_tensor(self)
@@ -71,7 +72,7 @@ def C_isotropic_tensor(self, dim: int | None = None) -> ufl.core.expr.Expr:
         Voigt stiffness tensor, 3x3 in 2D and 6x6 in 3D.
     """
     if dim is None:
-        dim = self.function_space.mesh().topological_dimension()
+        dim = topological_dimension(self.function_space.mesh())
 
     rho = self.rho
     vp = self.c
@@ -257,7 +258,7 @@ def bond_rotation_2d_elastic(theta):
 
 def build_Gamma(self):
 
-    dim = self.function_space.mesh().topological_dimension()
+    dim = topological_dimension(self.function_space.mesh())
 
     C = self.Elastic_C
 
@@ -295,7 +296,7 @@ def Gamma_isotropic(self, dim: int | None = None) -> ufl.core.expr.Expr:
         and 6x6 in 3D.
     """
     if dim is None:
-        dim = self.function_space.mesh().topological_dimension()
+        dim = topological_dimension(self.function_space.mesh())
 
     vp_sq = self.c**2
     vs_sq = self.c_s**2

@@ -76,6 +76,28 @@ def boundary_facet_markers(mesh: firedrake.MeshGeometry) -> np.ndarray:
     return np.asarray(mesh.exterior_facets.unique_markers)
 
 
+def topological_dimension(mesh: firedrake.MeshGeometry) -> int:
+    """Return the topological dimension of a mesh.
+
+    Parameters
+    ----------
+    mesh : firedrake.MeshGeometry
+        The mesh to inspect.
+
+    Returns
+    -------
+    int
+        The topological dimension of ``mesh``.
+
+    Notes
+    -----
+    ``topological_dimension`` is an attribute from Firedrake ``2026.10`` on
+    and a method in earlier versions.
+    """
+    dim = mesh.topological_dimension
+    return dim() if callable(dim) else dim
+
+
 class _NumpyHostDevice:
     """Stand-in for ``pyop3.HOST_DEVICE`` on Firedrake built on PyOP2.
 

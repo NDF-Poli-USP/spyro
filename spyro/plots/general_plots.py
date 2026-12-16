@@ -4,9 +4,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple, Union
 
 from firedrake import tricontourf, Function
-from firedrake.pyplot import FunctionPlotter
+from firedrake.pyplot import FunctionPlotter, tripcolor
 import matplotlib.pyplot as plt
 import numpy as np
+from PIL import Image
 from ..io import ensemble_save
 from ..utils import change_scalar_field_resolution
 from ..utils.physical_parameters import as_list
@@ -460,6 +461,7 @@ def plot_function(function: Function, **kwargs) -> None:
     contours = tricontourf(function, axes=axes, **kwargs)
     plt.colorbar(contours)
     axes.axis("equal")
+
 
 def plot_model_jessica(
     wave: "Wave",

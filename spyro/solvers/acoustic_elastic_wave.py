@@ -9,11 +9,14 @@ from .wave import Wave
 from .acoustic_elastic_solver_no_pml import construct_acoustic_elastic, voigt_strain
 from .acoustic_solver_construction_no_pml import velocity_fluid
 from ..utils.typing import (
+    AdjointType,
     ElasticMaterialParameter,
     FluidMaterialParameter,
     override,
+    RieszMapType,
     WaveType,
 )
+from ..utils.physical_parameters import PhysicalParameters
 from ..domains.space import create_function_space
 from ..domains.quadrature import quadrature_rules
 from ..receivers.Receivers import Receivers
@@ -304,8 +307,10 @@ class AcousticElasticWave(Wave):
         self._print_boundary_info()
 
     def _print_boundary_info(self):
-        for name, submesh in [("fluid", self.submesh_fluid),
-                               ("solid", self.submesh_solid)]:
+        for name, submesh in [
+            ("fluid", self.submesh_fluid),
+            ("solid", self.submesh_solid),
+        ]:
             markers = boundary_facet_markers(submesh).tolist()
             ext_markers = [m for m in markers if m != self.interface_id]
             x = fire.SpatialCoordinate(submesh)
@@ -383,6 +388,23 @@ class AcousticElasticWave(Wave):
         self.delta_projector_sub_index = 0
         self.receiver_locations = saved_locs
         self.number_of_receivers = saved_n
+
+    @override
+    def _map_sources_and_receivers(self) -> None:
+        """Map the sources and the fluid receivers onto the fluid field.
+
+        Both sit in the fluid and act on the scalar pressure, so they are
+        handled as acoustic ones.
+
+        Returns
+        -------
+        None
+            ``self.sources`` and ``self.receivers`` are set in place.
+        """
+        super()._map_sources_and_receivers()
+        if self.sources is not None:
+            self.sources.wave_type = WaveType.ISOTROPIC_ACOUSTIC
+        self.receivers.wave_type = WaveType.ISOTROPIC_ACOUSTIC
 
     # =====BEGIN TEMPORARY=====
     @override
@@ -680,8 +702,48 @@ class AcousticElasticWave(Wave):
         raise NotImplementedError
 
     @override
-    def gradient_solve(self, guess=None, misfit=None, forward_solution=None):
-        raise NotImplementedError
+    def gradient_solve(
+        self,
+        misfit: object = None,
+        forward_solution: fire.Function | None = None,
+        adjoint_type: AdjointType = AdjointType.AUTOMATED_ADJOINT,
+        riesz_map: RieszMapType = RieszMapType.L2,
+    ) -> PhysicalParameters:
+        """Compute automated-adjoint derivatives of the material parameters.
+
+        The controls are the physical parameters selected through
+        :meth:`enable_automated_adjoint`, fields on the fluid or the solid
+        submesh. ``misfit`` and ``forward_solution`` belong to the
+        hand-implemented adjoint, which does not exist for the coupled
+        problem; they are kept so the signature matches the other solvers.
+
+        Parameters
+        ----------
+        misfit : array_like, optional
+            Unused by the automated adjoint.
+        forward_solution : firedrake.Function, optional
+            Unused by the automated adjoint.
+        adjoint_type : AdjointType, optional
+            Must be :attr:`AdjointType.AUTOMATED_ADJOINT`.
+        riesz_map : RieszMapType, optional
+            ``L2`` returns primal gradients and ``l2`` raw derivatives.
+
+        Returns
+        -------
+        PhysicalParameters
+            Derivatives keyed by the selected physical parameters.
+
+        Raises
+        ------
+        NotImplementedError
+            If a hand-implemented adjoint is requested.
+        """
+        if adjoint_type is not AdjointType.AUTOMATED_ADJOINT:
+            raise NotImplementedError(
+                "The coupled acoustic-elastic solver only supports the "
+                "automated adjoint.",
+            )
+        return self._automated_adjoint_derivatives(riesz_map)
 
     @override
     def get_control_parameter_function_space(self):
@@ -703,9 +765,29 @@ class AcousticElasticWave(Wave):
         if self.record_fluid_displacement and self.receiver_locations:
             self._record_fluid_displacement_from_pressure()
 
-        self.source_function_fluid.assign(self.source_function.sub(0))
+        if not self.point_source_in_form:
+            # Otherwise the source is a term of the fluid form, and copying
+            # the unused cofunction would only add blocks to the adjoint tape.
+            self.source_function_fluid.assign(self.source_function.sub(0))
         self.solid_solver.solve()
         self.fluid_solver.solve()
+
+    @override
+    def receiver_field(self) -> fire.Function:
+        """Return the pressure, the field the fluid receivers sample.
+
+        The fluid subfunction is used rather than ``split(self.X_n)[0]``:
+        the latter is defined on the mixed fluid-solid mesh, and Firedrake
+        cannot interpolate it onto a vertex-only mesh of the fluid submesh.
+        The adjoint tape re-reads a subfunction from its parent every time
+        it is used, so it follows the state as it is updated in time.
+
+        Returns
+        -------
+        firedrake.Function
+            Fluid component of the coupled state.
+        """
+        return self.X_n.sub(0)
 
     @override
     def get_forward_solution_receivers(self):

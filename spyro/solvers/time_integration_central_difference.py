@@ -63,12 +63,9 @@ def _propagate_forward_central_difference(wave, source_ids):
         usol = []
     interpolate_receivers = None
     if wave.use_vertex_only_mesh:
-        if wave.abc_type == AbsorbingBCsType.PML:
-            pressure_expr = fire.split(wave.X_n)[0]
-        else:
-            pressure_expr = wave.u_n
         interpolate_receivers = wave.receivers.receiver_interpolator(
-            pressure_expr)
+            wave.receiver_field()
+        )
     if wave.point_source_in_form:
         # Only the time function of the source changes from one step to the
         # next, so the tape records a scalar per step for it.
@@ -101,9 +98,6 @@ def _propagate_forward_central_difference(wave, source_ids):
         # vários tiros/iterações, evita herdar a memória do solve anterior.
         for zeta in wave.zeta_list:
             zeta.assign(0.0)
-
-    if not wave.use_vertex_only_mesh:
-        usol_recv.append(wave.get_forward_solution_receivers())   # t = 0
 
     for step in range(nt):
         # Basic way of applying sources

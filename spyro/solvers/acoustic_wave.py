@@ -50,6 +50,10 @@ class AcousticWave(Wave):
         super().__init__(dictionary, wave_type=WaveType.ISOTROPIC_ACOUSTIC, comm=comm)
 
         self.acoustic_energy = None
+        # The velocity is given directly; velocity_fluid also reads the bulk
+        # modulus and fluid density, which only the coupled wave sets.
+        self.K = None
+        self.rho_fluid = None
         self.field_logger.add_functional(
             "acoustic_energy", lambda: fire.assemble(self.acoustic_energy)
         )

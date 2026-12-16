@@ -176,6 +176,7 @@ def construct_acoustic_elastic(Wave_obj):
             Wave_obj, u_trial, v_s, u_n, u_nm1,
             Wave_obj.quadrature_rule_solid,
             abc_kwargs=abc_kwargs_solid,
+            point_source=False,
         )
 
     F_interface_elastic = +p_n * dot(v_s, n_s) * ds_int(iface)

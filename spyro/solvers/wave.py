@@ -2,6 +2,8 @@ from abc import abstractmethod, ABCMeta
 from functools import cached_property
 import warnings
 import firedrake as fire
+import ufl
+from pyadjoint import AdjFloat, Tape
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 
 from .time_integration_central_difference import \
@@ -20,6 +22,7 @@ from ..utils.physical_parameters import PhysicalParameters
 from ..utils.error_management import validate_enum
 from ..utils.typing import (AdjointType, FunctionalEvaluationMode, AbsorbingBCsType,
                             LayerShapeType, WaveType)
+from ..utils.typing import RieszMapType
 from .modal.modal_sol import Modal_Solver
 from .automatic_differentiation_solver import AutomatedAdjoint
 from ..version_control import (
@@ -260,8 +263,11 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         self._build_function_space()
         self._map_sources_and_receivers()
 
-        # Function space type for the mesh operations
-        self.mesh_ops.func_space_type = 'scalar'
+        # Function space type for the mesh operations: a coupled solver has a
+        # scalar subspace too, a purely elastic one only a vector space.
+        self.mesh_ops.func_space_type = (
+            "scalar" if self.scalar_function_space is not None else "vector"
+        )
 
         # Get boundaries
         boundaries = self.get_absorbing_boundaries()
@@ -892,6 +898,71 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         raise NotImplementedError(
             f"{type(self).__name__} does not implement gradient_solve().",
         )
+
+    def receiver_field(self) -> ufl.core.expr.Expr:
+        """Return the field sampled at the receivers on a vertex-only mesh.
+
+        The expression has to refer to the state function itself, not to a
+        copy of it, so that the interpolation recorded on the adjoint tape
+        follows the state as it is updated in time.
+
+        Returns
+        -------
+        ufl.core.expr.Expr
+            The current state, or its first component for a mixed state.
+        """
+        if self.abc_type == AbsorbingBCsType.PML:
+            return fire.split(self.X_n)[0]
+        return self.u_n
+
+    def _automated_adjoint_derivatives(
+        self, riesz_map: RieszMapType = RieszMapType.L2
+    ) -> PhysicalParameters:
+        """Differentiate the recorded functional with respect to the controls.
+
+        Parameters
+        ----------
+        riesz_map : RieszMapType, optional
+            ``L2`` returns primal gradients and ``l2`` raw derivatives.
+
+        Returns
+        -------
+        PhysicalParameters
+            Derivatives keyed by the selected physical parameters.
+
+        Raises
+        ------
+        ValueError
+            If no annotated functional is available, or the automated adjoint
+            was not enabled before the forward solve.
+        NotImplementedError
+            If the Riesz map is not supported.
+        """
+        if not isinstance(self.functional_value, AdjFloat):
+            raise ValueError(
+                "Functional value must be an AdjFloat for automated adjoint "
+                "gradient computation.",
+            )
+        if self.automated_adjoint is None:
+            raise ValueError(
+                "Enable the automated adjoint before the forward solve.",
+            )
+        if self.automated_adjoint.reduced_functional is None and isinstance(
+            self.automated_adjoint._tape, Tape
+        ):
+            self.automated_adjoint.create_reduced_functional(
+                self.functional_value,
+            )
+
+        if riesz_map is RieszMapType.L2:
+            derivatives = self.automated_adjoint.compute_gradient()
+        elif riesz_map is RieszMapType.l2:
+            derivatives = self.automated_adjoint.compute_derivative()
+        else:
+            raise NotImplementedError(
+                f"Riesz map {riesz_map} not implemented for automated adjoint.",
+            )
+        return self.automated_adjoint.label_derivatives(derivatives)
 
     @property
     def physical_parameters(self):
