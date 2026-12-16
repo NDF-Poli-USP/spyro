@@ -7,6 +7,12 @@ The symbols listed in ``__all__`` define the supported public interface for
 ``from spyro import *`` and are intended to remain stable for users.
 """
 
+from .utils.kmv3_tetrahedron import install as _install_kmv3_tetrahedron
+
+# Before any element is created: FIAT's KMV3 tetrahedron is not invariant
+# under permutations of its vertices (see spyro.utils.kmv3_tetrahedron).
+_install_kmv3_tetrahedron()
+
 from . import plots
 from . import domains
 from . import pml

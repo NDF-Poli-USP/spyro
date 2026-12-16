@@ -48,6 +48,11 @@ class Sources(Delta_projector):
     source_measure : ufl.Measure or None
         Measure of the time-step form the source term was put in by
         :meth:`source_term`, also used by :meth:`update_spatial_function`.
+    spatial_sources : tuple or None
+        Locations and amplitude of the active sources, and the measure,
+        :attr:`spatial_function` was last solved for, so that a forward
+        propagating the same sources again does not rebuild their
+        vertex-only mesh and mass solve.
 
     Methods
     -------
@@ -91,6 +96,7 @@ class Sources(Delta_projector):
         self.is_local = [0] * self.number_of_points
         self.current_sources = None
         self.source_measure = None
+        self.spatial_sources = None
         if wave.analysis == "transient":
             self.update_wavelet(wave)
         if np.isscalar(self.amplitude) or (self.amplitude.size <= 3):
@@ -198,23 +204,42 @@ class Sources(Delta_projector):
         Returns
         -------
         None
-            :attr:`spatial_function` is updated in place.
+            :attr:`spatial_function` is updated in place, unless it already
+            holds the same sources for the same measure.
 
         Raises
         ------
         ValueError
             If :meth:`source_term` has not been called yet, or no source is
             active.
+
+        Notes
+        -----
+        Each solve builds a vertex-only mesh of the sources, and every
+        vertex-only mesh leaves objects in Firedrake's caches that are not
+        all freed with it, so the solve is skipped when nothing it depends
+        on has changed.
         """
         if self.source_measure is None:
             raise ValueError(
                 "No form holds the point-source term: call source_term first."
             )
+        sources = (
+            tuple(
+                tuple(np.ravel(self.point_locations[source_id]).tolist())
+                for source_id in self.current_sources or ()
+            ),
+            tuple(np.ravel(self.amplitude).tolist()),
+            self.source_measure,
+        )
+        if sources == self.spatial_sources:
+            return
         V = self.function_space
         mass = fire.inner(fire.TrialFunction(V), fire.TestFunction(V)) \
             * self.source_measure
         fire.solve(mass == self.source_cofunction(), self.spatial_function,
                    solver_parameters=solver_parameters)
+        self.spatial_sources = sources
 
     def apply_source(self, rhs_forcing, step):
         """Apply the source to an assembled right-hand side.

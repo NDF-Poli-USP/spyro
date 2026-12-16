@@ -1,16 +1,14 @@
 from collections.abc import Iterable, Mapping
 
-from pyadjoint import Tape, continue_annotation, pause_annotation, taylor_test
+from pyadjoint import (AdjFloat, Tape, continue_annotation, pause_annotation,
+                       stop_annotating, taylor_test)
 
 import firedrake as fire
 import firedrake.adjoint as fire_ad
 
-from checkpoint_schedules import (
-    CheckpointSchedule,
-    MixedCheckpointSchedule,
-    SingleMemoryStorageSchedule,
-    StorageType,
-)
+from checkpoint_schedules import CheckpointSchedule
+from .checkpointing import checkpoint_schedule
+from ..utils.partition import check_same_partition
 from ..utils.physical_parameters import (
     PhysicalParameters, as_list, _as_parameter,
 )
@@ -201,16 +199,11 @@ pyadjoint.ReducedFunctional or None
         Returns
         -------
         checkpoint_schedules.CheckpointSchedule
-            A single-use schedule.
+            A single-use schedule, built by
+            :func:`~spyro.solvers.checkpointing.checkpoint_schedule` with its
+            checkpoints in RAM.
         """
-        if self._snapshots is None:
-            return SingleMemoryStorageSchedule()
-        # A mixed schedule cannot hold more checkpoints than it has steps to
-        # place them in.
-        snapshots = max(1, min(self._snapshots, total_steps - 1))
-        return MixedCheckpointSchedule(
-            total_steps, snapshots, storage=StorageType.RAM
-        )
+        return checkpoint_schedule(total_steps, self._snapshots)
 
     def start_recording(self, total_steps: int | None = None) -> Tape:
         """Start recording operations on the tape, installing one if needed.
@@ -359,6 +352,7 @@ pyadjoint.ReducedFunctional or None
         # would make every single-control caller unwrap by hand.
         control = controls[0] if len(controls) == 1 else controls
 
+        self._check_partitions()
         self.reduced_functional = fire_ad.EnsembleReducedFunctional(
             functional,
             control,
@@ -442,6 +436,7 @@ pyadjoint.ReducedFunctional or None
         ]
         control = controls[0] if len(controls) == 1 else controls
 
+        self._check_partitions()
         return fire_ad.EnsembleReducedFunctional(
             functional,
             control,
@@ -449,6 +444,22 @@ pyadjoint.ReducedFunctional or None
             scatter_control=True,
             tape=self._tape,
         )
+
+    def _check_partitions(self) -> None:
+        """Check that every ensemble member partitions the controls alike.
+
+        The ensemble sums the members' derivatives entry by entry, which
+        needs the same partition of the controls' mesh on every member (see
+        :func:`~spyro.utils.partition.check_same_partition`).
+
+        Raises
+        ------
+        RuntimeError
+            If two members hold different partitions.
+        """
+        for control in self.controls:
+            if isinstance(control, fire.Function):
+                check_same_partition(control.function_space().mesh(), self.ensemble)
 
     def recompute_functional(self, control_value: object) -> object:
         """Re-evaluate the reduced functional at a new control value.
@@ -520,6 +531,65 @@ pyadjoint.ReducedFunctional or None
         if self.reduced_functional is None:
             raise ValueError("Reduced functional not created.")
         return self.reduced_functional.derivative(apply_riesz=False)
+
+    def compute_adjoint(self, functional: AdjFloat) -> None:
+        """Run only the adjoint of the recorded tape, without any derivative.
+
+        The reverse sweep solves the adjoint of every recorded step, as a
+        gradient computation does, but assembles no derivative with respect
+        to the controls. Use it when only the adjoint solution is wanted, for
+        instance read through the ``adj_cb`` callback of each solve block by a
+        goal-oriented error indicator. No reduced functional is needed.
+
+        Parameters
+        ----------
+        functional : pyadjoint.AdjFloat
+            Functional recorded on the tape, e.g. ``wave.functional_value``.
+            Its adjoint seed is one.
+
+        Returns
+        -------
+        None
+            The adjoints are left on the tape's block variables and handed to
+            the callbacks of the blocks.
+
+        Raises
+        ------
+        ValueError
+            If no forward solve has been recorded.
+
+        Notes
+        -----
+        With markings, pyadjoint evaluates the adjoint component of a block
+        only for the dependencies flagged ``is_control_dependent``. Here the
+        flag is set on every value the tape computed (the outputs of its
+        blocks), so the adjoint propagates through all the states. The
+        controls, and every other input the tape did not compute, stay
+        unflagged, so their components -- the per-step contributions a
+        gradient would assemble -- are skipped. Boundary conditions stay
+        unflagged too: their values are fixed, and flagging them would make
+        every solve also compute a boundary adjoint. A checkpoint schedule
+        recomputes the forward as for a gradient. Each ensemble member sweeps
+        its own tape; there is no sum over the ensemble.
+        """
+        if self._tape is None:
+            raise ValueError("No forward solve has been recorded.")
+        flagged = []
+        for block in self._tape.get_blocks():
+            for variable in block.get_outputs():
+                if isinstance(variable.output, fire.DirichletBC):
+                    continue
+                if not variable.is_control_dependent:
+                    variable.is_control_dependent = True
+                    flagged.append(variable)
+        try:
+            with stop_annotating():
+                self._tape.reset_variables()
+                functional.block_variable.adj_value = 1.0
+                self._tape.evaluate_adj(markings=True)
+        finally:
+            for variable in flagged:
+                variable.is_control_dependent = False
 
     def label_derivatives(self, derivatives: object) -> PhysicalParameters:
         """Associate computed derivatives with selected physical parameters.

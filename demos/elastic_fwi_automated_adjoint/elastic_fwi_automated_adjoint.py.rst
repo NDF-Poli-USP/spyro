@@ -521,6 +521,43 @@ in ParaView.
     )
     parallel_print(f"Functional history: {fwi.functional_history}", comm)
 
+.. note::
+
+   The same inversion can be differentiated by the adjoint spyro derives by
+   UFL differentiation of the forward residual
+   (``AdjointType.UFL_DERIVED_ADJOINT``). It records no tape: every
+   evaluation re-runs the forward, and the derivative integrates that adjoint
+   backwards. Both adjoints differentiate the same discrete forward, so they
+   give the same gradient to rounding, and ``run_fwi`` hands both to the same
+   TAO optimizer, with the same bounds and stages. On an inversion where the
+   automated adjoint has not been enabled, the controls and the checkpointing
+   are chosen through ``adjoint_options``, with the meaning they have for the
+   automated adjoint (``snapshots`` keeps that many checkpoints of a mixed
+   schedule)::
+
+       controls = fwi.run_fwi(
+           adjoint_type=AdjointType.UFL_DERIVED_ADJOINT,
+           adjoint_options={
+               "control_parameters": control_parameters,
+               "checkpointing": True,
+               "snapshots": 50,
+           },
+           vmin=[vp_bounds[0], vs_bounds[0]],
+           vmax=[vp_bounds[1], vs_bounds[1]],
+           maxiter=maxiter,
+       )
+
+   Its Taylor test runs on the reduced functional ``run_fwi`` optimizes::
+
+       from pyadjoint import taylor_test
+
+       rf = fwi.reduced_functional(
+           adjoint_type=AdjointType.UFL_DERIVED_ADJOINT,
+           control_parameters=control_parameters,
+       )
+       m = [control.tape_value() for control in rf.controls]
+       rate = taylor_test(rf, m, directions)
+
 Results
 -----------
 

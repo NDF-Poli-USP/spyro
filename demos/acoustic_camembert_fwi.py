@@ -119,7 +119,7 @@ dictionary["inversion"] = {
 }
 
 
-def run_fwi(load_real_shot=True):
+def run_fwi(load_real_shot=True, adjoint_type=None, maxiter=30):
     """Run the demo inversion workflow.
 
     Parameters
@@ -127,11 +127,18 @@ def run_fwi(load_real_shot=True):
     load_real_shot : bool, optional
         If ``True``, load the saved shot record from disk. If ``False``,
         generate a fresh synthetic shot record first.
+    adjoint_type : spyro.utils.typing.AdjointType, optional
+        Adjoint the inversion is differentiated with. The default is the
+        hand-derived adjoint, optimized by L-BFGS-B. ``AUTOMATED_ADJOINT``
+        and ``UFL_DERIVED_ADJOINT`` are optimized by TAO, which does not
+        apply the deprecated gradient mask set below.
+    maxiter : int, optional
+        Iterations of the optimizer.
 
     Returns
     -------
-    None
-        The inversion is run for its side effects.
+    spyro.FullWaveformInversion
+        The inversion, after it has run.
     """
     shots_filenames="shots/shot_record_"
 
@@ -169,13 +176,19 @@ def run_fwi(load_real_shot=True):
     }
     fwi_obj.set_gradient_mask(boundaries=mask_boundaries)
 
-    fwi_obj.run_fwi(vmin=2.5, vmax=3.0, maxiter=30)
+    if adjoint_type is None:
+        fwi_obj.run_fwi(vmin=2.5, vmax=3.0, maxiter=maxiter)
+    else:
+        fwi_obj.run_fwi(
+            vmin=2.5, vmax=3.0, maxiter=maxiter, adjoint_type=adjoint_type,
+        )
     export_grid_spacing = 0.01
 
     # Let us have a look at our solution
     spyro.io.export_scalar_field(fwi_obj.wave.c, export_grid_spacing, "camembert.png")
 
     print("END", flush=True)
+    return fwi_obj
 
 
 if __name__ == "__main__":
