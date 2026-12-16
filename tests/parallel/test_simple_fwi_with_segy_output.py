@@ -9,6 +9,7 @@ runs a simple inversion loop against that record.
 # debugpy.wait_for_client()
 
 from copy import deepcopy
+import numpy as np
 import firedrake as fire
 import spyro
 import pytest  # noqa: F401
@@ -22,14 +23,20 @@ def run_forward_real_model(input_dictionary, case="camembert", shot_filename="sh
     input_dictionary : dict
         Configuration dictionary used to build the forward-modeling object.
     case : str, optional
-        Demo model to generate. Currently only ``"camembert"`` is supported.
-    output_filename : str, optional
+        Demo model to generate. Currently only `"camembert"` is supported.
+    shot_filename : str, optional
         Base filename used when saving the generated shot record with NumPy.
+    dt : float, optional
+        Time step of the real shot record. Default is `None`, which keeps
+        the time step of `input_dictionary`. The wave object of the returned
+        FWI object is set back to that time step after the forward solve.
 
     Returns
     -------
-    None
-        The generated shot record is written to disk.
+    spyro.FullWaveformInversion
+        FWI object holding the generated shot record.
+    numpy.ndarray
+        Times of the samples of the generated shot record.
     """
     if dt is not None:
         original_dt = deepcopy(input_dictionary["time_axis"]["dt"])
@@ -66,10 +73,12 @@ def run_forward_real_model(input_dictionary, case="camembert", shot_filename="sh
         shot_filename=shot_filename,
         abc_points=[(-0.5, 0.5), (-1.5, 0.5), (-1.5, 1.5), (-0.5, 1.5)]
     )
+    # The generated record has the time axis of the wave before any reset
+    real_shot_time_vector = fwi_obj.wave.time_vector
     if dt is not None:
         fwi_obj.wave.dt = original_dt
 
-    return fwi_obj
+    return fwi_obj, real_shot_time_vector
 
 
 def multiple_layer_velocity_model(fwi_obj, z_switch, layers):
@@ -179,7 +188,7 @@ def test_camembert_fwi_with_output(load_real_shot=False):
 
     # Setting up to run synthetic real problem
     if load_real_shot is False:
-        fwi_obj = run_forward_real_model(
+        fwi_obj, real_shot_time_vector = run_forward_real_model(
             dictionary,
             dt=real_shot_record_dt,
             case="camembert",
@@ -190,6 +199,10 @@ def test_camembert_fwi_with_output(load_real_shot=False):
         dictionary["time_axis"]["dt"] = simulation_dt
         dictionary["inversion"]["real_shot_record_file"] = shots_filenames
         fwi_obj = spyro.FullWaveformInversion(dictionary=dictionary)
+        # A loaded record is assumed to be evenly sampled from 0 to final_time
+        real_shot_time_vector = np.linspace(
+            0.0, final_time, len(fwi_obj.real_shot_record)
+        )
     # Since the shot record is using a different timestep than our guess model we have to interpolate it
 
     # for rec_id in [3]:
@@ -197,9 +210,8 @@ def test_camembert_fwi_with_output(load_real_shot=False):
 
     fwi_obj.real_shot_record = spyro.io.time_io.interpolate_time_series(
         fwi_obj.real_shot_record,
-        simulation_dt,
-        0.0,
-        final_time,
+        real_shot_time_vector,
+        np.arange(round(final_time / simulation_dt) + 1) * simulation_dt,
     )
 
     # for rec_id in [3]:
