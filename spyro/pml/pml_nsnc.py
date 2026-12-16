@@ -200,7 +200,7 @@ class PMLLayer(ABCLayer):
 
         # Conditional value
         exprz = f"sqrt((z + {length_z})**2)"
-        exprx1 = "(sqrt(x))**2"
+        exprx1 = "sqrt(x**2)"
         exprx2 = f"sqrt((x - {length_x})**2)"
         valz = generate_ufl_functions(wave.mesh, exprz, self.dimension)
         valx1 = generate_ufl_functions(wave.mesh, exprx1, self.dimension)
@@ -229,7 +229,7 @@ class PMLLayer(ABCLayer):
             condy2 = y > length_y
 
             # Conditional value
-            expry1 = "(sqrt(y))**2"
+            expry1 = "sqrt(y**2)"
             expry2 = f"sqrt((y - {length_y})**2)"
             valy1 = generate_ufl_functions(wave.mesh, expry1, self.dimension)
             valy2 = generate_ufl_functions(wave.mesh, expry2, self.dimension)

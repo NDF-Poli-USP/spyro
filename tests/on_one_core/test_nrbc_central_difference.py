@@ -40,12 +40,31 @@ KMV_CELLS = [
     ),
 ]
 
+# The released FIAT builds a degree-3 tetrahedron whose face traces have degree 5,
+# so it is not the space of Geevers, Mulder and van der Vegt (2019), and some of its
+# lumped face weights are negative. The mark is not strict, so the test passes with
+# a FIAT that has the right element.
+FACET_RULE_CELLS = [
+    (
+        pytest.param(
+            3,
+            3,
+            marks=pytest.mark.xfail(
+                reason="Released FIAT KMV tetrahedron of degree 3 has the wrong space"
+            ),
+        )
+        if cell == (3, 3)
+        else cell
+    )
+    for cell in KMV_CELLS
+]
+
 # Spectral radius above which the scheme is taken as unstable. Constant fields
 # are steady solutions, so the radius is one in the stable range.
 STABLE_RADIUS = 1 + 1e-8
 
 
-@pytest.mark.parametrize("dimension, degree", KMV_CELLS)
+@pytest.mark.parametrize("dimension, degree", FACET_RULE_CELLS)
 def test_kmv_facet_rule(dimension: int, degree: int) -> None:
     """The facet rule has positive weights at the KMV nodes of the facet.
 
