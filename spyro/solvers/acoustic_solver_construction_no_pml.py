@@ -34,8 +34,8 @@ def build_acoustic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule):
     Notes
     -----
     The stiffness term uses ``wave.stiffness_quadrature_rule``, which differs from
-    ``quad_rule`` on KMV tetrahedra of degrees 2 to 4 (see
-    :func:`spyro.domains.quadrature.kmv_tetrahedron_stiffness_rule`).
+    ``quad_rule`` on KMV triangles and tetrahedra of degrees 2 to 4 (see
+    :func:`spyro.domains.quadrature.kmv_stiffness_rule`).
     """
     c = wave.c
     dt = wave.dt

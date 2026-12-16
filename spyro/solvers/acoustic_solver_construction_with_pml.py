@@ -1,8 +1,20 @@
 """Constructs Firedrake solver for the acosutic wave with a PML."""
 
-from firedrake import (Cofunction, DirichletBC, div, dot, ds as fire_ds, dx as fire_dx,
-                       Function, grad, inner, lhs, LinearVariationalProblem,
-                       LinearVariationalSolver, rhs, split, TestFunctions, TrialFunctions)
+from firedrake import (
+    Cofunction,
+    DirichletBC,
+    div,
+    dot,
+    Function,
+    grad,
+    inner,
+    LinearVariationalProblem,
+    LinearVariationalSolver,
+    split,
+    TestFunctions,
+    TrialFunctions,
+)
+import firedrake as fire
 from ..domains.space import create_function_space
 from ..utils.typing import BoundaryConditionsType
 
@@ -52,7 +64,7 @@ def forms_pml(wave, W, X_n, X_nm1):
     c = wave.c
     c_sqr_inv = 1. / (c * c)
     quad_rule = wave.quadrature_rule
-    dx = fire_dx(**quad_rule) if quad_rule else fire_dx
+    dx = fire.dx(**quad_rule) if quad_rule else fire.dx
 
     # Trial and test functions, and state variables
     if wave.dimension == 2:
@@ -70,7 +82,9 @@ def forms_pml(wave, W, X_n, X_nm1):
     # Acoustic form
     m1 = c_sqr_inv * ((u - 2. * u_n + u_nm1) / dt**2) * v
     a = dot(grad(u_n), grad(v))
-    FF = (m1 + a) * dx
+    # The stiffness rule of the solver without PML and of AcousticWave.modal_weak_forms
+    k_rule = wave.stiffness_quadrature_rule
+    FF = m1 * dx + a * (fire.dx(**k_rule) if k_rule else fire.dx)
 
     # Point source, on the pressure only; see Sources.source_term.
     if wave.point_source_in_form:
@@ -125,7 +139,7 @@ def forms_pml(wave, W, X_n, X_nm1):
 
         # Apply NRBCs (Higdon or Sommerfeld) at PML boundaries
         if bc_bndr in [BoundaryConditionsType.HIGDON, BoundaryConditionsType.SOMMERFELD]:
-            ds = fire_ds(bc_surf, **quad_rule) if quad_rule else fire_ds(bc_surf)
+            ds = fire.ds(bc_surf, **quad_rule) if quad_rule else fire.ds(bc_surf)
             f_abc = c * ((u_n - u_nm1) / dt) * v
             le = wave.layer_ops.cosHig * f_abc * ds
             FF += le
@@ -190,14 +204,16 @@ def construct_solver_or_matrix_with_pml(wave):
 
     # Build variational forms
     FF, fix_bnd = forms_pml(wave, W, X_n, X_nm1)
-    wave.lhs = lhs(FF)
-    wave.rhs = rhs(FF)
+    wave.lhs = fire.lhs(FF)
+    wave.rhs = fire.rhs(FF)
     wave.source_function = Cofunction(W.dual())
     wave.B = Cofunction(W.dual())
 
     # Build solver
-    lin_var = LinearVariationalProblem(wave.lhs, wave.rhs + wave.source_function,
-                                       X_np1, bcs=fix_bnd, constant_jacobian=True)
+    lin_var = LinearVariationalProblem(
+        wave.lhs, wave.rhs + wave.source_function,
+        X_np1, bcs=fix_bnd, constant_jacobian=True,
+    )
     solver_parameters = dict(wave.solver_parameters)
     solver_parameters["mat_type"] = "matfree"
     wave.solver = LinearVariationalSolver(lin_var, solver_parameters=solver_parameters)

@@ -884,9 +884,15 @@ class ABCLayer(NRBC, MeasureError):
 
         # Maximum timestep size
         dt_sol = Modal_Solver(self.dimension, method=method, calc_max_dt=True)
-        max_dt = dt_sol.estimate_timestep(wave.c, wave.function_space, wave.final_time,
-                                          shift=1e-8, quad_rule=wave.quadrature_rule,
-                                          fraction=1.)
+        max_dt = dt_sol.estimate_timestep(
+            None,
+            wave.function_space,
+            wave.final_time,
+            shift=1e-8,
+            quad_rule=wave.quadrature_rule,
+            fraction=1.0,
+            forms=wave.modal_weak_forms(),
+        )
 
         # Rounding power
         pot = int(abs(ceil(log10(max_dt))) + mag_add)
