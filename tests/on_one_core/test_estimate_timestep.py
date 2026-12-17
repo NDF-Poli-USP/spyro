@@ -31,10 +31,13 @@ def test_estimate_timestep_mlt():
     z_switches = [-0.5]
     wave.multiple_layer_velocity_model(z_switches, layer_values)
 
-    # Tests value and if stable for 0.7 times estimated timestep
+    # Tests value and if stable for 0.7 times estimated timestep. The reference
+    # values are for the stiffness matrix integrated with the KMV stiffness rule
+    # (spyro.domains.quadrature.kmv_stiffness_rule), whose largest eigenvalue is
+    # about half that of the matrix integrated with the KMV mass rule.
     maxdt = wave.get_and_set_maximum_dt(fraction=0.7)
     SpyroEnsemble.print(f"Timestep (in ms) considering a fraction of 0.7: {1e3 * maxdt}")
-    test1 = math.isclose(maxdt, 0.000644745, rel_tol=1e-3)
+    test1 = math.isclose(maxdt, 0.000892857, rel_tol=1e-3)
 
     test2 = False
     try:
@@ -47,7 +50,7 @@ def test_estimate_timestep_mlt():
     wave.current_time = 0.0
     maxdt = wave.get_and_set_maximum_dt(fraction=1.1)
     SpyroEnsemble.print(f"Timestep (in ms) considering a fraction of 1.1: {1e3 * maxdt}")
-    test3 = math.isclose(maxdt, 0.00101317122593, rel_tol=1e-3)
+    test3 = math.isclose(maxdt, 0.00140449438, rel_tol=1e-3)
 
     test4 = False
     try:

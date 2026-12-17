@@ -306,7 +306,7 @@ class AcousticWave(Wave):
     @override
     def get_forward_solution_receivers(self):
         if self.abc_type == AbsorbingBCsType.PML:
-            data_with_halos = self.X_n.dat.data_ro_with_halos[0][:]
+            data_with_halos = self.X_n.subfunctions[0].dat.data_ro_with_halos[:]
         else:
             data_with_halos = self.u_n.dat.data_ro_with_halos[:]
         return self.receivers.interpolate(data_with_halos)
