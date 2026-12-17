@@ -84,7 +84,8 @@ def forms_pml(wave, W, X_n, X_nm1):
     a = dot(grad(u_n), grad(v))
     # The stiffness rule of the solver without PML and of AcousticWave.modal_weak_forms
     k_rule = wave.stiffness_quadrature_rule
-    FF = m1 * dx + a * (fire.dx(**k_rule) if k_rule else fire.dx)
+    dx_k = fire.dx(**k_rule) if k_rule else fire.dx
+    FF = m1 * dx + a * dx_k
 
     # Point source, on the pressure only; see Sources.source_term.
     if wave.point_source_in_form:
@@ -132,8 +133,12 @@ def forms_pml(wave, W, X_n, X_nm1):
             uuu1 = -u_n * phi
             FF += (mmm1 + uuu1) * dx
 
-        # Adding common PML forms to the variational form
-        FF += c_sqr_inv * (pml1 + pml2 + pml3) * dx
+        # Adding common PML forms to the variational form. The divergence of the
+        # auxiliary field is a spatial operator on the pressure, as the stiffness
+        # term, so it takes the stiffness rule: with the mass rule it can outweigh
+        # the stiffness term at high wavenumbers, and the scheme is unstable at any
+        # time step. The terms of the auxiliary equation stay with the mass rule.
+        FF += c_sqr_inv * (pml1 + pml2) * dx + c_sqr_inv * pml3 * dx_k
         # -------------------------------------------------------
         FF += (mm1 + mm2 + c * c * dd1) * dx
 
