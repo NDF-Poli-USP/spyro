@@ -2,12 +2,59 @@ from firedrake import (Constant, ds, TestFunction, TrialFunction)
 from spyro.utils.typing import WaveType
 
 
-def local_abc_form(wave, v=None, u_n=None, u_nm1=None, c_p=None, c_s=None, qr_s=None,
-                   boundary_ids=None):
-    '''
-    Returns the linear form associated with the traction loads
-    when combined with local absorbing boundary conditions.
-    '''
+def local_abc_form(
+    wave,
+    v=None,
+    u_n=None,
+    u_nm1=None,
+    c_p=None,
+    c_s=None,
+    qr_s=None,
+    boundary_ids: dict[str, int | None] | None = None,
+):
+    """Return the traction form of the local absorbing boundary conditions.
+
+    Parameters
+    ----------
+    wave : spyro.solvers.wave.Wave
+        Wave object. Its input dictionary selects the condition
+        (``absorving_boundary_conditions``) and it supplies ``dt`` and ``rho``.
+    v : firedrake.TestFunction, optional
+        Test function of the displacement space. Default is a test function
+        of ``wave.function_space``.
+    u_n : firedrake.Function, optional
+        Displacement at the current step. Default is ``wave.u_n``.
+    u_nm1 : firedrake.Function, optional
+        Displacement at the previous step. Default is ``wave.u_nm1``.
+    c_p : ufl.core.expr.Expr, optional
+        P-wave velocity. Default is ``wave.c``.
+    c_s : ufl.core.expr.Expr, optional
+        S-wave velocity. Default is ``wave.c_s``.
+    qr_s : dict, optional
+        Surface quadrature rule. Default is ``wave.surface_quadrature_rule``.
+    boundary_ids : dict, optional
+        Boundary marker of each side (``"bottom"``, ``"top"``, ``"left"``,
+        ``"right"`` and, in 3D, ``"front"``, ``"back"``); a side set to None
+        gets no absorbing term. Default is bottom 1, top 2, left 3, right 4.
+
+    Returns
+    -------
+    ufl.Form or int
+        The absorbing boundary form, or 0 if the conditions are not active.
+
+    Raises
+    ------
+    NotImplementedError
+        If the velocities are taken from a wave that is neither isotropic
+        acoustic nor isotropic elastic, or the condition type or time scheme
+        is not supported.
+
+    Notes
+    -----
+    A caller that passes ``c_p`` and ``c_s`` (the solid of the coupled
+    fluid-solid wave, isotropic or anisotropic) supplies the velocities of
+    the absorbing impedances itself, so its wave type is not checked.
+    """
     abc_dict = wave.input_dictionary.get("absorving_boundary_conditions", None)
     if abc_dict is None:
         return 0
@@ -19,7 +66,11 @@ def local_abc_form(wave, v=None, u_n=None, u_nm1=None, c_p=None, c_s=None, qr_s=
         else:
             return 0
 
-    if wave.wave_type not in (WaveType.ISOTROPIC_ACOUSTIC, WaveType.ISOTROPIC_ELASTIC):
+    velocities_given = c_p is not None and c_s is not None
+    if not velocities_given and wave.wave_type not in (
+        WaveType.ISOTROPIC_ACOUSTIC,
+        WaveType.ISOTROPIC_ELASTIC,
+    ):
         raise NotImplementedError(
             f"local_abc_form does not support wave type {wave.wave_type}."
         )
@@ -28,11 +79,6 @@ def local_abc_form(wave, v=None, u_n=None, u_nm1=None, c_p=None, c_s=None, qr_s=
     V = v.function_space()
     u_nm1 = wave.u_nm1 if u_nm1 is None else u_nm1
     u_n = wave.u_n if u_n is None else u_n
-
-    V = wave.function_space
-    v = TestFunction(V)
-    u_nm1 = wave.u_nm1
-    u_n = wave.u_n
 
     dt = Constant(wave.dt)
     rho = wave.rho
