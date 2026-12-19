@@ -8,7 +8,10 @@ Run it in two steps, from this folder:
    ``NSTEP`` steps of size ``DT``.
 
 The mesh is generated apart because, with one source, every MPI rank is ensemble
-rank 0 and would run gmsh and write the same file.
+rank 0 and would run gmsh and write the same file. It is read here with
+``firedrake.Mesh``, as spyro reads the mesh it generates: the ``mesh_file`` path
+distributes KMV meshes without overlap, which leaves the fluid-solid interface
+facets on partition boundaries without their other cell (NaN normals).
 """
 
 import resource
@@ -16,6 +19,7 @@ import sys
 import time
 from pathlib import Path
 
+import firedrake as fire
 from mpi4py import MPI
 
 import fluid_solid_coupled_forward as fsc
@@ -59,17 +63,18 @@ def main(mode: str, cpw: float, nstep: int, dt: float) -> None:
     if mode == "run":
         if not mesh_file.exists():
             raise FileNotFoundError(f"{mesh_file}: run 'python bench_3d.py mesh {cpw:g}'")
-        d["mesh"]["mesh_file"] = str(mesh_file)
+        d["mesh"]["user_mesh"] = fire.Mesh(str(mesh_file), comm=comm)
 
     t0 = time.perf_counter()
     w = AcousticElasticWave(dictionary=d)
     setup = time.perf_counter() - t0
     mem = comm.reduce(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, op=MPI.SUM)
+    # dim() is collective, so every rank calls it.
+    dofs = [V.dim() for V in (w.fluid_function_space, w.solid_function_space)]
     if comm.rank == 0:
         print(
-            f"SETUP {setup:.0f}s ranks={comm.size} "
-            f"dofs={w.function_space.dim()} fluid={w.fluid_function_space.dim()} "
-            f"solid={w.solid_function_space.dim()} mem_total={mem / 1024**2:.1f}GB",
+            f"SETUP {setup:.0f}s ranks={comm.size} dofs={sum(dofs)} "
+            f"fluid={dofs[0]} solid={dofs[1]} mem_total={mem / 1024**2:.1f}GB",
             flush=True,
         )
     if mode == "mesh":
