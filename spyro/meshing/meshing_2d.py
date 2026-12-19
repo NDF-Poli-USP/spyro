@@ -21,7 +21,7 @@ def generate_gmsh_2d_mesh(mesh_parameters) -> str:
     Supports an optional water interface, hyperelliptical or rectangular
     padding, structured Winslow smoothing, or unstructured
     full-quadrilateral meshing. The mesh is written to
-    ``mesh_parameters.output_filename`` by ensemble rank 0 only.
+    ``mesh_parameters.output_filename`` by global rank 0 only.
 
     Parameters
     ----------
@@ -75,7 +75,9 @@ def generate_gmsh_2d_mesh(mesh_parameters) -> str:
             "or a grid 'velocity_model'."
         )
 
-    if mesh_parameters.comm is None or mesh_parameters.comm.ensemble_comm.rank == 0:
+    # Only global rank 0 runs Gmsh: every rank of an ensemble member (and,
+    # with one source, every rank) would otherwise write the same file.
+    if mesh_parameters.comm is None or mesh_parameters.comm.global_comm.rank == 0:
         SpyroEnsemble.print("Generating Gmsh mesh...")
 
         depth_z = -abs(mesh_parameters.length_z)

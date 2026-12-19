@@ -18,7 +18,7 @@ except ImportError:
 def generate_gmsh_3d_mesh(mesh_parameters) -> str:
     """Generate a 3-D Gmsh mesh file from a binary velocity model.
 
-    The mesh is written to ``mesh_parameters.output_filename`` by ensemble
+    The mesh is written to ``mesh_parameters.output_filename`` by global
     rank 0 only.
 
     Parameters
@@ -123,7 +123,9 @@ def generate_gmsh_3d_mesh(mesh_parameters) -> str:
             "or a grid 'velocity_model'."
         )
 
-    if mesh_parameters.comm is None or mesh_parameters.comm.ensemble_comm.rank == 0:
+    # Only global rank 0 runs Gmsh: every rank of an ensemble member (and,
+    # with one source, every rank) would otherwise write the same file.
+    if mesh_parameters.comm is None or mesh_parameters.comm.global_comm.rank == 0:
         SpyroEnsemble.print("Generating 3D Gmsh mesh...")
 
         segy_bbox = (
