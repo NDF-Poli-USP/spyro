@@ -11,7 +11,12 @@ the installations and the tolerance in their Notes.
 import firedrake as fire
 import numpy as np
 import pytest
-from pyop2.configuration import configuration
+
+from spyro.version_control import is_firedrake_pyop3
+if is_firedrake_pyop3():
+    from pyop3.configuration import configuration
+else:
+    from pyop2.configuration import configuration
 
 from spyro.abc.eik_min import Minimum_Eikonal
 from spyro.domains.space import create_function_space
@@ -595,6 +600,10 @@ def test_mesh_sizes_agree_on_all_ranks() -> None:
     assert_same_on_all_ranks(sizes)
 
 
+@pytest.mark.xfail(
+    is_firedrake_pyop3(),
+    reason="This test exercises PyOP2's spmd_strict behavior.",
+)
 def test_eikonal_kernels_agree_on_all_ranks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that every rank compiles the same Eikonal kernels.
 
