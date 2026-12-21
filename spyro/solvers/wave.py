@@ -5,7 +5,7 @@ from spyro.mpi.spyro_mpi import SpyroEnsemble
 
 from .time_integration_central_difference import \
     _propagate_forward_central_difference as _forward_time_integrator
-from ..domains.quadrature import quadrature_rules
+from ..domains.quadrature import lumped_surface_quadrature_rule, quadrature_rules
 from ..domains.space import check_function_space_type, create_function_space
 from ..io import Model_parameters
 from ..io import material_properties_io
@@ -463,6 +463,9 @@ class Wave(Model_parameters, metaclass=ABCMeta):
         self.quadrature_rule = quad_rule
         self.stiffness_quadrature_rule = k_rule
         self.surface_quadrature_rule = s_rule
+        self.lumped_surface_quadrature_rule = lumped_surface_quadrature_rule(
+            self.function_space
+        )
 
     def get_and_set_maximum_dt(
         self,

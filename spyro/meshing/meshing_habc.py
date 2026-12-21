@@ -1,14 +1,20 @@
 import firedrake as fire
 import numpy as np
-from netgen.geom2d import SplineGeometry
-from netgen.meshing import Element2D, Element3D, FaceDescriptor, Mesh, MeshPoint
 from scipy.spatial import cKDTree
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 from ..domains.space import create_function_space
 from .meshing_functions import AutomaticMesh
 from .meshing_operations import MeshOps
+from .meshing_utils import check_netgen
 from ..tools.habc_tools import point_cloud_field
 from ..utils.error_management import validate_parameter
+
+try:
+    from netgen.geom2d import SplineGeometry
+    from netgen.meshing import Element2D, Element3D, FaceDescriptor, Mesh, MeshPoint
+except ImportError:
+    # The methods that use netgen are wrapped by check_netgen
+    pass
 
 # Work from Ruben Andres Salas, Andre Luis Ferreira da Silva,
 # Luis Fernando Nogueira de Sá, Emilio Carlos Nelli Silva.
@@ -566,6 +572,7 @@ class HABCMesh(MeshOps):
 
         return curves
 
+    @check_netgen
     def create_hyp_trunc_mesh_2D(self, hyp_par, spln=True):
         """
         Generate the mesh for the hyperelliptical absorbing layer.
@@ -661,6 +668,7 @@ class HABCMesh(MeshOps):
 
         return hyp_mesh
 
+    @check_netgen
     def merge_mesh_2D(self, rec_mesh, hyp_mesh):
         """Merge the rectangular and the hyperelliptical meshes.
 
@@ -793,6 +801,7 @@ class HABCMesh(MeshOps):
 
         return in_hyp
 
+    @check_netgen
     def sharp_mesh_3D(self, rec_mesh, hyp_par, centroid):
         """Generate a sharp mesh by cutting with a hyperellipsoid surface.
 

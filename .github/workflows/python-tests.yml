@@ -49,7 +49,7 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
-        && pip3 install gmsh \
+        && pip3 install "gmsh<5" \
         && pip3 install pydantic
 
     - name: Clear all firedrake-related caches
@@ -113,7 +113,7 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
-        && pip3 install gmsh \
+        && pip3 install "gmsh<5" \
         && pip3 install pydantic
 
     - name: Clear all firedrake-related caches
@@ -214,7 +214,7 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
-        && pip3 install gmsh \
+        && pip3 install "gmsh<5" \
         && pip3 install pydantic
 
     - name: Clear all firedrake-related caches

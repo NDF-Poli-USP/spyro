@@ -1,3 +1,6 @@
+import functools
+from collections.abc import Callable
+
 import numpy as np
 import segyio
 from scipy.signal import savgol_filter
@@ -14,6 +17,12 @@ try:
     import SeismicMesh
 except ImportError:
     SeismicMesh = None
+
+
+try:
+    import netgen
+except ImportError:
+    netgen = None
 
 
 def check_seismicmesh(func):
@@ -43,6 +52,34 @@ def check_gmsh(func):
             raise ImportError("Please install gmsh to use this function.")
         else:
             return func(*args, **kwargs)
+
+    return wrapper
+
+
+def check_netgen(func: Callable) -> Callable:
+    """Wrap a function so that it raises an error if netgen is not installed.
+
+    Parameters
+    ----------
+    func : Callable
+        Function that needs netgen.
+
+    Returns
+    -------
+    Callable
+        The wrapped function.
+
+    Raises
+    ------
+    ImportError
+        When the wrapped function is called without netgen installed.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        if netgen is None:
+            raise ImportError("Please install netgen to use this function.")
+        return func(*args, **kwargs)
 
     return wrapper
 

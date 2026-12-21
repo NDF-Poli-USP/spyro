@@ -8,7 +8,7 @@ and for both triangular and quadrilateral elements. The expected values are base
 the theoretical velocity model and the geometry of the absorbing layer. The test also
 measures the computational cost of the operations.
 """
-from pytest import fail, mark
+from pytest import fail, mark, param
 from firedrake import conditional, ConvergenceError
 from numpy import isclose, where
 from spyro.solvers.acoustic_wave import AcousticWave
@@ -254,11 +254,15 @@ def run_tools(wave, method_extend, n_root=1):
     wave.layer_ops.rename_folder_habc()
 
 
-@mark.parametrize("element_geometry, dimension",
-                  [("T", 2),
-                   ("Q", 2),
-                   ("T", 3),
-                   ("Q", 3)])
+@mark.parametrize(
+    "element_geometry, dimension",
+    [
+        param("T", 2, marks=mark.requires_netgen),
+        ("Q", 2),
+        param("T", 3, marks=mark.requires_netgen),
+        ("Q", 3),
+    ],
+)
 def test_habc_tools(element_geometry, dimension):
     """Test of HABC tools for 2D and 3D case.
 
