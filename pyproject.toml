@@ -39,7 +39,7 @@ dependencies = [
 dev = [
   "black",
   "build",
-  "gmsh",
+  "gmsh<5",
   "flake8",
   "memory-profiler",
   "mpi-pytest",

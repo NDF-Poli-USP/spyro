@@ -31,6 +31,11 @@ RUN git clone --branch ${FIAT_BRANCH} \
 
 RUN pip install --no-cache-dir segyio meshio pyamg
 
+# netgen has no ARM wheels
+RUN if [ "$(uname -m)" = "x86_64" ]; then \
+        pip install --no-cache-dir ngsPETSc; \
+    fi
+
 FROM spyro_base AS spyro_release
 
 RUN pip install --no-cache-dir git+https://github.com/NDF-Poli-USP/spyro.git

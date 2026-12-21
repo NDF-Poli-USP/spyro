@@ -79,6 +79,24 @@ def pytest_configure(config):
         "markers",
         "newer_firedrake: mark test as only compatible with Firedrake 2026.10",
     )
+    config.addinivalue_line(
+        "markers",
+        "requires_netgen: mark test as needing netgen, skipped if it is not installed",
+    )
+
+
+def netgen_is_available() -> bool:
+    """Return whether spyro can use netgen.
+
+    Returns
+    -------
+    bool
+        `True` if spyro imported netgen, as the methods wrapped by
+        :func:`spyro.meshing.meshing_utils.check_netgen` require.
+    """
+    from spyro.meshing import meshing_utils
+
+    return meshing_utils.netgen is not None
 
 
 def pytest_collection_modifyitems(config, items):
@@ -151,3 +169,9 @@ def pytest_collection_modifyitems(config, items):
     if deselected:
         config.hook.pytest_deselected(items=deselected)
         items[:] = selected_items
+
+    needs_netgen = [item for item in items if "requires_netgen" in item.keywords]
+    if needs_netgen and not netgen_is_available():
+        skip_netgen = pytest.mark.skip(reason="netgen is not installed")
+        for item in needs_netgen:
+            item.add_marker(skip_netgen)
