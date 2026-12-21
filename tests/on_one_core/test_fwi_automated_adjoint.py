@@ -12,6 +12,8 @@ acoustic inversion moves one control, its velocity model, while an isotropic
 elastic one moves the three parameters its equation is written in, each on its
 own scale and so with bounds of its own.
 """
+from pathlib import Path
+
 import firedrake as fire
 import firedrake.adjoint as fire_ad
 import numpy as np
@@ -22,6 +24,7 @@ from spyro.utils.typing import AdjointType
 
 
 Parameter = spyro.ElasticMaterialParameter
+Fluid = spyro.FluidMaterialParameter
 
 # Constant models, differing enough to leave a residual worth descending.
 ACOUSTIC_GUESS = 2.5
@@ -341,3 +344,82 @@ def test_fwi_stages_require_automated_adjoint():
 
     with pytest.raises(ValueError, match="AUTOMATED_ADJOINT"):
         fwi.run_fwi(stages=[Parameter.S_WAVE_VELOCITY])
+
+
+@pytest.mark.slow
+@pytest.mark.newer_firedrake
+def test_fwi_coupled_automated_adjoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Invert a fluid and a solid parameter of the coupled fluid-solid medium.
+
+    The fluid velocity and the solid s-wave velocity live on different
+    submeshes, so each iterate is written to one file per medium.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Directory the inversion writes its output to.
+    monkeypatch : pytest.MonkeyPatch
+        Fixture moving the working directory to ``tmp_path``.
+    """
+    from spyro.solvers.acoustic_elastic_wave import AcousticElasticWave
+
+    from .test_acoustic_elastic_auto_adj_2d import (
+        GUESS,
+        TAYLOR_FINAL_TIME,
+        make_dictionary,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    vmin, vmax = 1.0, 2.0
+    # The observed data come from the default model of make_dictionary, and
+    # the inversion starts from GUESS.
+    dictionary = make_dictionary(
+        final_time=TAYLOR_FINAL_TIME, use_vertex_only_mesh=True
+    )
+    true_model = dictionary["synthetic_data"]
+    real = {
+        Fluid.DENSITY: true_model["density_fluid"],
+        Fluid.P_WAVE_VELOCITY: true_model["velocity_fluid"],
+        Parameter.DENSITY: true_model["density_solid"],
+        Parameter.P_WAVE_VELOCITY: true_model["p_wave_velocity"],
+        Parameter.S_WAVE_VELOCITY: true_model["s_wave_velocity"],
+    }
+    dictionary["synthetic_data"] = {**true_model, **GUESS}
+    controls = (Fluid.P_WAVE_VELOCITY, Parameter.S_WAVE_VELOCITY)
+
+    fwi = spyro.FullWaveformInversion(
+        dictionary=dictionary, wave_class=AcousticElasticWave
+    )
+    fwi.set_real_mesh(input_mesh_parameters={"edge_length": 0.1})
+    fwi.set_real_model(real)
+    fwi.generate_real_shot_record(save_shot_record=False)
+    fwi.set_guess_mesh(input_mesh_parameters={"edge_length": 0.1})
+
+    result = fwi.run_fwi(
+        adjoint_type=AdjointType.AUTOMATED_ADJOINT,
+        adjoint_options={"control_parameters": controls},
+        vmin=vmin,
+        vmax=vmax,
+        maxiter=2,
+    )
+
+    assert len(fwi.functional_history) > 1
+    assert fwi.functional_history[-1] < fwi.functional_history[0]
+
+    starts = {
+        fwi.wave.submesh_fluid: GUESS["velocity_fluid"],
+        fwi.wave.submesh_solid: GUESS["s_wave_velocity"],
+    }
+    assert len(result) == 2
+    assert {control.function_space().mesh() for control in result} == set(starts)
+    for control in result:
+        values = control.dat.data_ro
+        assert values.min() >= vmin - 1e-10
+        assert values.max() <= vmax + 1e-10
+        assert not np.allclose(values, starts[control.function_space().mesh()])
+
+    for name in ("control_1", "control_end"):
+        for medium in ("fluid", "solid"):
+            assert (tmp_path / f"{name}_{medium}.pvd").exists()

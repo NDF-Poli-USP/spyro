@@ -187,3 +187,81 @@ def test_write_vtk_skipped_on_other_ensemble_members(monkeypatch):
     SpyroEnsemble.write_vtk("out.pvd", object())
 
     vtk_file.assert_not_called()
+
+
+def test_write_vtk_one_file_per_mesh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fields on two meshes go to one file each, named after the mesh.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Fixture replacing ``VTKFile`` with a mock.
+    """
+    import firedrake as fire
+
+    ensemble = _mock_ensemble_with_rank(0)
+    vtk_file = MagicMock()
+    monkeypatch.setattr("spyro.mpi.spyro_mpi.VTKFile", vtk_file)
+    fields = {}
+    for name in ("fluid", "solid"):
+        mesh = fire.UnitSquareMesh(1, 1, name=name)
+        fields[name] = fire.Function(fire.FunctionSpace(mesh, "DG", 0))
+    same_mesh = fire.Function(fields["solid"].function_space())
+
+    SpyroEnsemble.write_vtk(
+        "out/control_1.pvd", fields["fluid"], fields["solid"], same_mesh
+    )
+
+    assert [call.args for call in vtk_file.call_args_list] == [
+        ("out/control_1_fluid.pvd",),
+        ("out/control_1_solid.pvd",),
+    ]
+    assert all(
+        call.kwargs == {"comm": ensemble.comm} for call in vtk_file.call_args_list
+    )
+    writes = [call.args for call in vtk_file.return_value.write.call_args_list]
+    assert writes == [(fields["fluid"],), (fields["solid"], same_mesh)]
+
+
+def test_write_vtk_one_file_for_one_mesh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Several fields on one mesh keep the file name they were given.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Fixture replacing ``VTKFile`` with a mock.
+    """
+    import firedrake as fire
+
+    _mock_ensemble_with_rank(0)
+    vtk_file = MagicMock()
+    monkeypatch.setattr("spyro.mpi.spyro_mpi.VTKFile", vtk_file)
+    space = fire.FunctionSpace(fire.UnitSquareMesh(1, 1), "DG", 0)
+    first, second = fire.Function(space), fire.Function(space)
+
+    SpyroEnsemble.write_vtk("control_1.pvd", first, second)
+
+    vtk_file.assert_called_once()
+    assert vtk_file.call_args.args == ("control_1.pvd",)
+    vtk_file.return_value.write.assert_called_once_with(first, second)
+
+
+def test_write_vtk_meshes_sharing_a_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Meshes with the same name would overwrite each other's file.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Fixture replacing ``VTKFile`` with a mock.
+    """
+    import firedrake as fire
+
+    _mock_ensemble_with_rank(0)
+    monkeypatch.setattr("spyro.mpi.spyro_mpi.VTKFile", MagicMock())
+    fields = [
+        fire.Function(fire.FunctionSpace(fire.UnitSquareMesh(1, 1), "DG", 0))
+        for _ in range(2)
+    ]
+
+    with pytest.raises(ValueError, match="share a name"):
+        SpyroEnsemble.write_vtk("control_1.pvd", *fields)

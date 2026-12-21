@@ -2,7 +2,9 @@ import copy
 from enum import Enum
 from typing import Dict
 from pydantic import BaseModel, computed_field
-from firedrake import Ensemble, COMM_WORLD, VTKFile
+from pathlib import Path
+
+from firedrake import Ensemble, COMM_WORLD, MeshGeometry, VTKFile
 from mpi4py import MPI
 
 
@@ -113,6 +115,11 @@ class SpyroEnsemble:
         writes them, on its spatial communicator, so that members do not race
         to create the same output directory and files.
 
+        A VTK file holds fields of one mesh only. Fields on several meshes,
+        such as the fluid and solid controls of a coupled inversion, are
+        written to one file per mesh, named after it: ``control_0.pvd``
+        becomes ``control_0_fluid.pvd`` and ``control_0_solid.pvd``.
+
         Parameters
         ----------
         filename : str
@@ -127,9 +134,40 @@ class SpyroEnsemble:
         Returns
         -------
         None
+
+        Raises
+        ------
+        ValueError
+            If the fields span several meshes that share a name.
         """
-        if cls.get_ensemble_rank() == 0:
+        if cls.get_ensemble_rank() != 0:
+            return
+        if len(functions) < 2:
             VTKFile(filename, comm=cls.ensemble.comm).write(*functions, **kwargs)
+            return
+        by_mesh = {}
+        for function in functions:
+            mesh = (
+                function
+                if isinstance(function, MeshGeometry)
+                else function.function_space().mesh()
+            )
+            by_mesh.setdefault(mesh, []).append(function)
+        if len(by_mesh) == 1:
+            VTKFile(filename, comm=cls.ensemble.comm).write(*functions, **kwargs)
+            return
+        names = [mesh.name for mesh in by_mesh]
+        if len(set(names)) != len(names):
+            raise ValueError(
+                f"Cannot write {filename}: its fields are on meshes that share "
+                f"a name, {names}, so their files would overwrite each other.",
+            )
+        path = Path(filename)
+        for mesh, mesh_functions in by_mesh.items():
+            VTKFile(
+                str(path.with_name(f"{path.stem}_{mesh.name}{path.suffix}")),
+                comm=cls.ensemble.comm,
+            ).write(*mesh_functions, **kwargs)
 
     @classmethod
     def get_global_rank(cls) -> int:

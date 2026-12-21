@@ -147,6 +147,31 @@ def _lumped_bounds(bounds: list, controls) -> list:
     return m_tilde_bounds
 
 
+def _fill_tao_reasons(solver: TAOSolver) -> None:
+    """Give pyadjoint the TAO stop reasons under the current petsc4py.
+
+    ``TAOSolver`` names the reason TAO stopped for from ``PETSc.TAO.Reason``,
+    which petsc4py 3.26 renamed ``PETSc.TAO.ConvergedReason``. With that
+    petsc4py, a run stopped by its iteration limit raises ``AttributeError``
+    while the ``TAOConvergenceError`` is being built, instead of the error
+    itself. The table is filled in here from the new name; nothing is done
+    when the old one exists.
+
+    Parameters
+    ----------
+    solver : pyadjoint.TAOSolver
+        Solver whose ``_tao_reasons`` table is filled in.
+    """
+    from petsc4py import PETSc
+
+    if hasattr(PETSc.TAO, "Reason"):
+        return
+    reasons = PETSc.TAO.ConvergedReason
+    solver.__dict__["_tao_reasons"] = {
+        getattr(reasons, key): key for key in dir(reasons) if not key.startswith("_")
+    }
+
+
 def minimize_with_tao(
     reduced_functional: AbstractReducedFunctional,
     bounds: list | None = None,
@@ -247,6 +272,7 @@ def minimize_with_tao(
 
         solver.tao.setMonitor(monitor)
 
+    _fill_tao_reasons(solver)
     try:
         return lumped_functional.map_result(as_list(solver.solve()))
     except TAOConvergenceError as error:

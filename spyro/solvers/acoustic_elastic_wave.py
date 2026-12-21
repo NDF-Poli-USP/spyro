@@ -270,11 +270,13 @@ class AcousticElasticWave(Wave):
 
     def _build_submeshes(self):
         dim = self.dimension
+        # Named so that fields written per mesh, such as the fluid and solid
+        # controls of an inversion, go to files named after their medium.
         self.submesh_fluid = fire.Submesh(
-            self.mesh, dim, self.fluid_id, label_name=self.region_label
+            self.mesh, dim, self.fluid_id, label_name=self.region_label, name="fluid"
         )
         self.submesh_solid = fire.Submesh(
-            self.mesh, dim, self.solid_id, label_name=self.region_label
+            self.mesh, dim, self.solid_id, label_name=self.region_label, name="solid"
         )
 
         for sub in (self.submesh_fluid, self.submesh_solid):
