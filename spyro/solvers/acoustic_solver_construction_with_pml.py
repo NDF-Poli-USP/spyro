@@ -3,7 +3,6 @@
 from firedrake import (
     Cofunction,
     DirichletBC,
-    div,
     dot,
     Function,
     grad,
@@ -98,8 +97,9 @@ def forms_pml(wave, W, X_n, X_nm1):
 
     if not wave.abc_get_ref_model:
 
-        # Common PML forms (Backward difference for first time derivative)
-        pml3 = -div(pp_n) * v
+        # Common PML forms (Backward difference for first time derivative).
+        # Coupling of the auxiliary field to the pressure, integrated by parts.
+        pml3 = inner(pp_n, grad(v))
         # -------------------------------------------------------
         mm1 = dot((pp - pp_n) / dt, qq)  # 1st order in error
 
@@ -127,20 +127,15 @@ def forms_pml(wave, W, X_n, X_nm1):
             FF += c_sqr_inv * pml4 * dx
             # -------------------------------------------------------
             dd2 = -inner(dot(Gamma_3, grad(psi_n)), qq)
-            FF += c * c * dd2 * dx
+            FF += dd2 * dx
             # -------------------------------------------------------
             mmm1 = ((psi - psi_n) / dt) * phi
             uuu1 = -u_n * phi
             FF += (mmm1 + uuu1) * dx
 
-        # Adding common PML forms to the variational form. The divergence of the
-        # auxiliary field is a spatial operator on the pressure, as the stiffness
-        # term, so it takes the stiffness rule: with the mass rule it can outweigh
-        # the stiffness term at high wavenumbers, and the scheme is unstable at any
-        # time step. The terms of the auxiliary equation stay with the mass rule.
-        FF += c_sqr_inv * (pml1 + pml2) * dx + c_sqr_inv * pml3 * dx_k
+        FF += c_sqr_inv * (pml1 + pml2) * dx + pml3 * dx_k
         # -------------------------------------------------------
-        FF += (mm1 + mm2 + c * c * dd1) * dx
+        FF += (mm1 + mm2 + dd1) * dx
 
         # Apply NRBCs (Higdon or Sommerfeld) at PML boundaries
         if bc_bndr in [BoundaryConditionsType.HIGDON, BoundaryConditionsType.SOMMERFELD]:
