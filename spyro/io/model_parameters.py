@@ -104,6 +104,11 @@ class Model_parameters(Read_boundary_layer, VelocityModelFileIO, Read_time_axis)
         Exponent for the polynomial damping profile of the PML layer. Default is 2.
     abc_pml_R: float
         Theoretical reflection coefficient of the PML layer. Default is 1e-6.
+    abc_pml_type : `typing.PMLType`
+        Formulation of the PML: 'standard' (default) or 'frequency_shifted'.
+    abc_pml_alpha : `float` or `None`
+        Frequency shift (1/s) of the auxiliary damping for 'frequency_shifted'.
+        Default is `None`, which means ``pi`` times the source frequency.
     abc_reference_freq : `typing.LayerSizeRefFrequency`, optional
         Reference frequency for sizing the absorbing layer.
         Options: 'LayerSizeRefFrequency.SOURCE' or 'LayerSizeRefFrequency.BOUNDARY'.

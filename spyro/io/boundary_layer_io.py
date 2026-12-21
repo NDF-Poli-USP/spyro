@@ -1,8 +1,13 @@
 from spyro.mpi.spyro_mpi import SpyroEnsemble
 
 from ..utils.error_management import validate_enum, validate_numeric
-from ..utils.typing import (HyperLayerDegreeType, AbsorbingBCsType,
-                            LayerShapeType, LayerSizeRefFrequency)
+from ..utils.typing import (
+    HyperLayerDegreeType,
+    AbsorbingBCsType,
+    LayerShapeType,
+    LayerSizeRefFrequency,
+    PMLType,
+)
 
 
 class Read_boundary_layer:
@@ -41,6 +46,14 @@ class Read_boundary_layer:
         https://ccrma.stanford.edu/~jos/mdft/Exponentials.html#fig:exponential
         https://ccrma.stanford.edu/~jos/mdft/Audio_Decay_Time_T60.html
         TODO: Add citation
+    abc_pml_alpha : `float` or `None`
+        Frequency shift (1/s) of the auxiliary damping of the PML, from the
+        dictionary key ``pml_alpha``. Used only with `PMLType.FREQUENCY_SHIFTED`.
+        Default is `None`, which means ``pi`` times the source frequency.
+    abc_pml_type : `typing.PMLType`
+        Formulation of the PML, from the dictionary key ``pml_type``. Options:
+        `PMLType.STANDARD` ('standard') or `PMLType.FREQUENCY_SHIFTED`
+        ('frequency_shifted'). Default is `PMLType.STANDARD`. See `typing.PMLType`.
     abc_reference_freq : `typing.LayerSizeRefFrequency`, optional
         Reference frequency for sizing the absorbing layer.
         Options: 'LayerSizeRefFrequency.SOURCE' or 'LayerSizeRefFrequency.BOUNDARY'.
@@ -80,6 +93,18 @@ class Read_boundary_layer:
             "absorving_boundary_conditions"].setdefault("pad_length", None)
         self.abc_pad_length = self.input_dictionary[
             "absorving_boundary_conditions"]["pad_length"]
+        self.input_dictionary["absorving_boundary_conditions"].setdefault(
+            "pml_type", PMLType.STANDARD
+        )
+        self.abc_pml_type = self.input_dictionary["absorving_boundary_conditions"][
+            "pml_type"
+        ]
+        self.input_dictionary["absorving_boundary_conditions"].setdefault(
+            "pml_alpha", None
+        )
+        self.abc_pml_alpha = self.input_dictionary["absorving_boundary_conditions"][
+            "pml_alpha"
+        ]
 
         # Absorbing boundaries
         self.absorb_top = self.input_dictionary[
@@ -173,6 +198,74 @@ class Read_boundary_layer:
             pml_cmax = validate_numeric("abc_pml_cmax", value, float_num=True,
                                         integer_num=True, lower_bound=0.)
         self._abc_pml_cmax = pml_cmax
+
+    @property
+    def abc_pml_type(self) -> PMLType:
+        """Return the formulation of the PML.
+
+        Returns
+        -------
+        PMLType
+            The formulation of the PML.
+        """
+        return self._abc_pml_type
+
+    @abc_pml_type.setter
+    def abc_pml_type(self, value: PMLType | str) -> None:
+        """Set the formulation of the PML with validation.
+
+        Parameters
+        ----------
+        value : PMLType or str
+            The formulation, as a `PMLType` or its value ('standard' or
+            'frequency_shifted').
+
+        Raises
+        ------
+        TypeError
+            If ``value`` is neither a `PMLType` nor a `str`.
+        ValueError
+            If ``value`` is a `str` that is not a `PMLType` value.
+        """
+        self._abc_pml_type = validate_enum("abc_pml_type", value, PMLType)
+
+    @property
+    def abc_pml_alpha(self) -> float | None:
+        """Return the frequency shift of the auxiliary damping of the PML.
+
+        Returns
+        -------
+        float or None
+            The shift in 1/s, or `None` for ``pi`` times the source frequency.
+        """
+        return self._abc_pml_alpha
+
+    @abc_pml_alpha.setter
+    def abc_pml_alpha(self, value: float | None) -> None:
+        """Set the frequency shift of the auxiliary damping of the PML.
+
+        Parameters
+        ----------
+        value : float or None
+            The shift in 1/s (non-negative), or `None` for ``pi`` times the source
+            frequency.
+
+        Raises
+        ------
+        TypeError
+            If ``value`` is neither a number nor `None`.
+        ValueError
+            If ``value`` is negative.
+        """
+        self._abc_pml_alpha = validate_numeric(
+            "abc_pml_alpha",
+            value,
+            float_num=True,
+            integer_num=True,
+            accept_parameter_as_none=True,
+            lower_bound=0.0,
+            include_lower_bound=True,
+        )
 
     @property
     def abc_type(self):

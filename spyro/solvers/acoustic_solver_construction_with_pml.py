@@ -1,5 +1,7 @@
 """Constructs Firedrake solver for the acosutic wave with a PML."""
 
+from math import pi
+
 from firedrake import (
     Cofunction,
     DirichletBC,
@@ -15,7 +17,7 @@ from firedrake import (
 )
 import firedrake as fire
 from ..domains.space import create_function_space
-from ..utils.typing import BoundaryConditionsType
+from ..utils.typing import BoundaryConditionsType, PMLType
 
 
 # Work from Keith Roberts, Eduardo Moscatelli,
@@ -46,8 +48,20 @@ def forms_pml(wave, W, X_n, X_nm1):
     fix_bnd : `Firedrake.DirichletBC`
         Dirichlet boundary conditions applied to the PML boundaries
 
+    Raises
+    ------
+    ValueError
+        If the formulation is ``PMLType.FREQUENCY_SHIFTED``, ``wave.abc_pml_alpha`` is
+        `None` and the source frequency is not set.
+
     Notes
     -----
+    ``wave.abc_pml_type`` selects the formulation (dictionary key ``pml_type``; see
+    :class:`~spyro.utils.typing.PMLType`). With ``PMLType.FREQUENCY_SHIFTED`` the
+    damping ``Gamma_1`` of the auxiliary equation is shifted by ``alpha * I``, with
+    ``alpha`` from ``wave.abc_pml_alpha`` or, if that is `None`, ``pi`` times the
+    source frequency.
+
     In the UFL forms, however, reference ``X_n``/``X_nm1`` directly via ``fire.split``.
     The pyadjoint tape tracks ``X_n.assign(X_np1)`` between time steps; the subfunction
     Functions are separately-tracked tape variables that are never explicitly written to
@@ -114,6 +128,16 @@ def forms_pml(wave, W, X_n, X_nm1):
 
         # PML forms (Backward difference for first time derivative)
         mm2 = inner(dot(Gamma_1, pp_n), qq)
+        if wave.abc_pml_type == PMLType.FREQUENCY_SHIFTED:
+            alpha = wave.abc_pml_alpha
+            if alpha is None:
+                if wave.frequency is None:
+                    raise ValueError(
+                        "pml_type 'frequency_shifted' needs 'pml_alpha' or a source "
+                        "frequency."
+                    )
+                alpha = pi * wave.frequency
+            mm2 += alpha * inner(pp_n, qq)
         dd1 = inner(dot(Gamma_2, grad(u_n)), qq)
         # -------------------------------------------------------
         if wave.dimension == 2:
