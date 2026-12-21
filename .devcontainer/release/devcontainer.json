@@ -1,12 +1,15 @@
 {
-  // Firedrake release image (firedrakeproject/firedrake), see docker/Dockerfile.
-  "name": "spyro_dev (Firedrake 2026.10.0 release)",
+  // Firedrake release vanilla image (firedrakeproject/firedrake-vanilla-default)
+  // with FIAT from its release branch, see docker/Dockerfile.
+  "name": "spyro_dev (Firedrake 2026.10.0 release, FIAT release branch)",
   "build": {
     "dockerfile": "../../docker/Dockerfile",
     "context": "../../docker",
     "target": "spyro_development",
     "args": {
-      "FIREDRAKE_VERSION": "2026.10.0"
+      "FIREDRAKE_VERSION": "2026.10.0",
+      "SCALAR_TYPE": "default",
+      "FIAT_BRANCH": "release"
     }
   },
   // MPI runs (e.g. mpiexec -n 6 pytest) need more than Docker's default 64 MB.

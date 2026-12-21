@@ -4,7 +4,7 @@ There are two Dockerfiles, each with a matching VS Code devcontainer in `.devcon
 
 | Image | Dockerfile | Devcontainer | Firedrake |
 | --- | --- | --- | --- |
-| Release | `docker/Dockerfile` | `.devcontainer/release` | the `firedrakeproject/firedrake:2026.10.0` image |
+| Release | `docker/Dockerfile` | `.devcontainer/release` | the `firedrakeproject/firedrake-vanilla-default:2026.10.0` image, with FIAT from its `release` branch |
 | Main | `docker/main/Dockerfile` | `.devcontainer/main` | the `firedrakeproject/firedrake-vanilla-default:dev-main` image (Firedrake `main`) |
 
 The release and main Dockerfiles both have a `spyro_release` stage (spyro installed from GitHub, for users) and a `spyro_development` stage (for development and testing; spyro is installed from your checkout, so the latest spyro release is not installed, to avoid confusion).
@@ -15,7 +15,19 @@ The build commands below assume that the working directory is the root of spyro.
 
 ### Release image (Firedrake 2026.10.0)
 
-This image is built on the official Firedrake image, so it builds in a few minutes. The Firedrake image installs packages into the system Python (`/usr/bin/python3`) and has no virtual environment. To use another Firedrake release, set the `FIREDRAKE_VERSION` build argument to one of the [image tags](https://hub.docker.com/r/firedrakeproject/firedrake/tags).
+This image is built on Firedrake's prebuilt vanilla image for the release, [`firedrakeproject/firedrake-vanilla-default:2026.10.0`](https://hub.docker.com/r/firedrakeproject/firedrake-vanilla-default/tags), which is built with Firedrake's [`docker/Dockerfile.vanilla`](https://github.com/firedrakeproject/firedrake/blob/main/docker/Dockerfile.vanilla). Nothing is compiled, so it builds in a few minutes. Firedrake is installed in editable mode at `/opt/firedrake` into the system Python (`/usr/bin/python3`), without a virtual environment, and PETSc and SLEPc come from the matching release.
+
+FIAT is replaced by an editable checkout of FIAT's `release` branch at `/opt/firedrake-fiat`. Firedrake 2026.10.0 ships FIAT 2026.10.0, whose degree 3 KMV element on tetrahedra is broken; the fix ([firedrakeproject/fiat#327](https://github.com/firedrakeproject/fiat/pull/327)) is on FIAT's `release` branch but not yet in a FIAT release. Because Firedrake pins `firedrake-fiat==2026.10`, FIAT is installed with `--no-dependencies`, so `pip check` reports this pin as broken; this is expected. Once a FIAT release with the fix is available, this step can be dropped.
+
+The Dockerfile accepts the following build arguments:
+
+| Argument | Default | Description |
+| --- | --- | --- |
+| `FIREDRAKE_VERSION` | `2026.10.0` | Tag of the vanilla image: a release such as `2026.10.0`, or `dev-release` (latest commit of Firedrake's release branch) |
+| `SCALAR_TYPE` | `default` | `default` (real) or `complex` (uses `firedrake-vanilla-complex`) |
+| `FIAT_BRANCH` | `release` | FIAT branch or tag to install. It must be compatible with `FIREDRAKE_VERSION`; for example, when building an older Firedrake release, use a FIAT tag from the same release series (e.g. `2026.4.0` for Firedrake `2026.4.3`) |
+
+Docker caches the FIAT clone, so rebuilding does not pick up new commits on FIAT's `release` branch. To update FIAT, rebuild without the cache (`docker build --no-cache`, or *Dev Containers: Rebuild Without Cache*), or run `git pull` in `/opt/firedrake-fiat` followed by `firedrake-clean`.
 
 To build the release image and open a shell in it:
 ````
@@ -27,7 +39,7 @@ To build the development image:
 ````
 docker build -t devtag:1.0 -f docker/Dockerfile --target spyro_development docker
 docker build -t devtag:1.0 -f docker/Dockerfile --target spyro_development \
-    --build-arg FIREDRAKE_VERSION=2026.4.3 docker
+    --build-arg FIREDRAKE_VERSION=2026.4.3 --build-arg FIAT_BRANCH=2026.4.0 docker
 ````
 
 ### Main image (Firedrake main)
