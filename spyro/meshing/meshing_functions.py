@@ -10,7 +10,9 @@ from .meshing_utils import create_sizing_function, calculate_edge_length
 from .firedrake_based_wrappers import rectangle_mesh, periodic_rectangle_mesh, box_mesh
 from .seismic_mesh_based_wrappers import create_seismicmesh_2D_mesh_with_velocity_model
 from .seismic_mesh_based_wrappers import create_seismicmesh_2D_mesh_homogeneous
+from .seismic_mesh_based_wrappers import create_seismicmesh_3D_mesh
 from .gmsh_based_methods import build_big_rect_with_inner_element_group
+from .gmsh_based_methods import build_3d_box_with_pml_groups
 
 try:
     import gmsh
@@ -387,12 +389,16 @@ class AutomaticMesh:
         -------
         mesh : Mesh
             Mesh
+
+        Raises
+        ------
+        ValueError
+            If the dimension is neither 2 nor 3.
         """
         if self.dimension == 2:
             return self.create_seimicmesh_2d_mesh()
         elif self.dimension == 3:
-            raise NotImplementedError("Not implemented yet")
-            # return self.create_seismicmesh_3D_mesh()
+            return create_seismicmesh_3D_mesh(self)
         else:
             raise ValueError("dimension is not supported")
 
@@ -429,19 +435,18 @@ class AutomaticMesh:
         Raises
         ------
         ValueError
-            If dimension is not supported (must be 2).
-        NotImplementedError
-            If dimension is 3 (3D meshing not yet implemented).
+            If dimension is not supported (must be 2 or 3).
 
         Notes
         -----
-        Currently, only 2D meshing is implemented via build_big_rect_with_inner_element_group.
+        In 2D the mesh is built by ``build_big_rect_with_inner_element_group``; in 3D
+        by ``build_3d_box_with_pml_groups``, whose cells do not cross the PML
+        interface.
         """
         if self.dimension == 2:
             return build_big_rect_with_inner_element_group(self.mesh_parameters)
         elif self.dimension == 3:
-            raise NotImplementedError("Not implemented yet")
-            # return self.create_seismicmesh_3D_mesh()
+            return build_3d_box_with_pml_groups(self.mesh_parameters)
         else:
             raise ValueError("dimension is not supported")
 

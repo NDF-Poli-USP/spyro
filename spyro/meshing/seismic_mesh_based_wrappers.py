@@ -1,4 +1,7 @@
+from typing import TYPE_CHECKING
+
 import meshio
+import numpy as np
 from mpi4py import MPI
 from .meshing_utils import check_seismicmesh
 from ..mpi.spyro_mpi import SpyroEnsemble
@@ -10,6 +13,11 @@ try:
     import SeismicMesh
 except ImportError:
     SeismicMesh = None
+
+if TYPE_CHECKING:
+    from firedrake.mesh import MeshGeometry
+
+    from .meshing_functions import AutomaticMesh
 
 
 @check_seismicmesh
@@ -212,3 +220,249 @@ def _generate_and_write_homogeneous_mesh(
         [("triangle", cells)],
         file_format="vtk",
     )
+
+
+@check_seismicmesh
+def create_seismicmesh_3D_mesh(automatic_mesh: "AutomaticMesh") -> "MeshGeometry":
+    """Create a 3D tetrahedral mesh with SeismicMesh, graded by a velocity model.
+
+    Parameters
+    ----------
+    automatic_mesh : AutomaticMesh
+        The automatic mesh object; it gives the lengths, the pad, the cells per
+        wavelength, the source frequency, the minimum velocity or edge length, the
+        output file name and the meshing parameters.
+
+    Returns
+    -------
+    firedrake.MeshGeometry
+        The mesh of the box ``[-(length_z + pad), 0] x [-pad, length_x + pad] x
+        [-pad, length_y + pad]``.
+
+    Raises
+    ------
+    NotImplementedError
+        If a SEG-Y velocity model file is given instead of gridded velocity data.
+    ValueError
+        If the gridded velocity data are not three-dimensional.
+
+    Notes
+    -----
+    With ``mesh_parameters.grid_velocity_data``, the target edge length is
+    ``vp / (source_frequency * cells_per_wavelength)``, evaluated on the grid
+    (index 0 at ``z = -length_z``) and edge-extended into the pad, with a
+    gradation of 0.15 as in the 2D SeismicMesh mesh. Otherwise the edge length is
+    ``edge_length``, or ``minimum_velocity / (source_frequency *
+    cells_per_wavelength)`` if that is not set. The mesh is generated and its
+    slivers are removed on a single rank (rank 0 of the first ensemble member);
+    every rank then reads the written file. SeismicMesh leaves the boundary
+    vertices slightly off the faces of the box; they are moved onto them.
+    """
+    mesh_parameters = automatic_mesh.mesh_parameters
+    grid_velocity_data = mesh_parameters.grid_velocity_data
+    if grid_velocity_data is None and automatic_mesh.velocity_model is not None:
+        raise NotImplementedError(
+            "3D SeismicMesh meshes are graded by grid_velocity_data, not by a "
+            "velocity model file."
+        )
+
+    length_z = automatic_mesh.length_z
+    length_x = automatic_mesh.length_x
+    length_y = automatic_mesh.length_y
+    pad = automatic_mesh.abc_pad if automatic_mesh.abc_pad is not None else 0.0
+    padded_bbox = (
+        -(length_z + pad),
+        0.0,
+        -pad,
+        length_x + pad,
+        -pad,
+        length_y + pad,
+    )
+
+    if SpyroEnsemble.ensemble is None:
+        comm = MPI.COMM_WORLD
+        generates = comm.rank == 0
+    else:
+        comm = SpyroEnsemble.ensemble.comm
+        generates = SpyroEnsemble.get_ensemble_rank() == 0 and comm.rank == 0
+
+    if generates:
+        cube = SeismicMesh.Cube(padded_bbox)
+        if grid_velocity_data is None:
+            edge_length = automatic_mesh.edge_length
+            if edge_length is None:
+                edge_length = automatic_mesh.minimum_velocity / (
+                    automatic_mesh.source_frequency * automatic_mesh.cpw
+                )
+        else:
+            edge_length = _velocity_graded_3D_sizing(
+                grid_velocity_data,
+                (-length_z, 0.0, 0.0, length_x, 0.0, length_y),
+                pad,
+                automatic_mesh.cpw,
+                automatic_mesh.source_frequency,
+            )
+        _generate_and_write_3D_mesh(
+            cube, edge_length, padded_bbox, automatic_mesh.output_file_name
+        )
+
+    if SpyroEnsemble.ensemble is None:
+        comm.barrier()
+        return FireMeshReader(automatic_mesh.output_file_name)
+    SpyroEnsemble.ensemble.ensemble_comm.barrier()
+    SpyroEnsemble.barrier()
+    return FireMeshReader(automatic_mesh.output_file_name, comm=comm)
+
+
+def _velocity_graded_3D_sizing(
+    grid_velocity_data: dict,
+    bbox: tuple,
+    pad: float,
+    cpw: float,
+    frequency: float,
+) -> "SeismicMesh.SizeFunction":
+    """Build the SeismicMesh size function of a 3D gridded velocity model.
+
+    Parameters
+    ----------
+    grid_velocity_data : dict
+        Gridded velocity data; ``vp_values`` has shape ``(nz, nx, ny)``, with
+        index 0 at the bottom of the domain.
+    bbox : tuple
+        Domain without the pad, ``(z_min, z_max, x_min, x_max, y_min, y_max)``.
+    pad : float
+        Width of the pad added on the -z, -x, +x, -y and +y sides.
+    cpw : float
+        Cells per wavelength.
+    frequency : float
+        Source frequency.
+
+    Returns
+    -------
+    SeismicMesh.SizeFunction
+        Target edge length ``vp / (frequency * cpw)`` over the padded domain.
+
+    Raises
+    ------
+    ValueError
+        If ``vp_values`` is not three-dimensional.
+
+    Notes
+    -----
+    SeismicMesh converts velocities only for ``units`` ``"km-s"`` and ``"ft-s"``;
+    with its default the velocities and lengths are used as given, in km/s and km.
+    """
+    vp = np.asarray(grid_velocity_data["vp_values"], dtype=float)
+    if vp.ndim != 3:
+        raise ValueError(
+            f"3D SeismicMesh meshes need 3D vp_values, got {vp.ndim} dimensions."
+        )
+    nz, nx, ny = vp.shape
+    return SeismicMesh.get_sizing_function_from_segy(
+        "",
+        bbox,
+        comm=MPI.COMM_SELF,
+        velocity_data=vp,
+        nz=nz,
+        nx=nx,
+        ny=ny,
+        hmin=float(vp.min()) / (frequency * cpw),
+        wl=cpw,
+        freq=frequency,
+        grade=0.15,
+        domain_pad=pad,
+        pad_style="edge",
+    )
+
+
+def _generate_and_write_3D_mesh(
+    cube: "SeismicMesh.Cube",
+    edge_length: "float | SeismicMesh.SizeFunction",
+    bbox: tuple,
+    output_file_name: str,
+) -> None:
+    """Generate a SeismicMesh tetrahedral mesh on one rank and write it to disk.
+
+    Parameters
+    ----------
+    cube : SeismicMesh.Cube
+        Domain to mesh.
+    edge_length : float or SeismicMesh.SizeFunction
+        Uniform or variable target edge length.
+    bbox : tuple
+        Bounds of ``cube``, ``(z_min, z_max, x_min, x_max, y_min, y_max)``. The
+        boundary vertices are moved onto its faces.
+    output_file_name : str
+        Name of the gmsh file to write. A ``.vtk`` copy is written next to it.
+
+    Returns
+    -------
+    None
+    """
+    points, cells = SeismicMesh.generate_mesh(
+        domain=cube, edge_length=edge_length, verbose=0, comm=MPI.COMM_SELF
+    )
+    points, cells = SeismicMesh.sliver_removal(
+        points=points,
+        domain=cube,
+        edge_length=edge_length,
+        verbose=0,
+        comm=MPI.COMM_SELF,
+    )
+    points = _snap_boundary_to_box(points, cells, bbox)
+    meshio.write_points_cells(
+        output_file_name,
+        points,
+        [("tetra", cells)],
+        file_format="gmsh22",
+        binary=False,
+    )
+    meshio.write_points_cells(
+        output_file_name + ".vtk",
+        points,
+        [("tetra", cells)],
+        file_format="vtk",
+    )
+
+
+def _snap_boundary_to_box(
+    points: np.ndarray, cells: np.ndarray, bbox: tuple
+) -> np.ndarray:
+    """Move the boundary vertices of a tetrahedral mesh of a box onto its faces.
+
+    Parameters
+    ----------
+    points : numpy.ndarray
+        Vertex coordinates, of shape ``(vertices, 3)``.
+    cells : numpy.ndarray
+        Vertex indices of each tetrahedron, of shape ``(cells, 4)``.
+    bbox : tuple
+        Bounds of the box, ``(z_min, z_max, x_min, x_max, y_min, y_max)``.
+
+    Returns
+    -------
+    numpy.ndarray
+        The vertex coordinates with the boundary vertices on the faces of the box.
+
+    Notes
+    -----
+    Each boundary facet (a triangle of only one tetrahedron) belongs to the face of
+    the box nearest to its centroid, and that coordinate of its three vertices is
+    set to the face's. Vertices on an edge or a corner of the box get two or three
+    coordinates set.
+    """
+    triangles = np.sort(
+        cells[:, [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]]].reshape(-1, 3), axis=1
+    )
+    unique, counts = np.unique(triangles, axis=0, return_counts=True)
+    boundary = unique[counts == 1]
+
+    bounds = np.asarray(bbox, dtype=float)
+    centroids = points[boundary].mean(axis=1)
+    distances = np.abs(np.repeat(centroids, 2, axis=1) - bounds)
+    face = np.argmin(distances, axis=1)  # index into bbox: 2 * axis + (0 min, 1 max)
+
+    snapped = points.copy()
+    for vertex in range(3):
+        snapped[boundary[:, vertex], face // 2] = bounds[face]
+    return snapped
