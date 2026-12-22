@@ -114,6 +114,31 @@ class ElasticMaterialParameterization(StrEnum):
     VELOCITY = "velocity"
 
 
+class VelocityProfileType(StrEnum):
+    """Enum for the velocity profile used by the cells-per-wavelength calculator.
+
+    HOMOGENEOUS: Constant material, compared against an analytical solution.
+    HETEROGENEOUS: Material read from file or given by a material model,
+    compared against a numerical reference solution.
+    """
+
+    HOMOGENEOUS = "homogeneous"
+    HETEROGENEOUS = "heterogeneous"
+
+
+class TimeStepCalculationType(StrEnum):
+    """Enum for how the cells-per-wavelength calculator picks the time step.
+
+    EXACT: Maximum stable time step from the exact largest eigenvalue.
+    ESTIMATE: Maximum stable time step from an estimated largest eigenvalue.
+    FIXED: User-supplied time step, read from the ``"timestep"`` key.
+    """
+
+    EXACT = "exact"
+    ESTIMATE = "estimate"
+    FIXED = "float"
+
+
 class CpwSearchDirection(StrEnum):
     """Enum for the direction of the cells-per-wavelength line search.
 
@@ -213,6 +238,26 @@ class AbsorbingBCsType(StrEnum):
     NRBC = "nrbc"
     HYBRID = "hybrid"
     PML = "PML"
+
+
+class PMLType(StrEnum):
+    """Formulation of the acoustic Perfectly Matched Layer (PML).
+
+    Both discretise the PML of Grote and Sim (2010) with the auxiliary vector field
+    divided by ``c**2``, coupled to the pressure by ``inner(pp, grad(v))``. This
+    coupling balances the stiffness term inside the layer, as in the continuous
+    equations.
+
+    STANDARD: The auxiliary equation of Grote and Sim. Default.
+    FREQUENCY_SHIFTED: The auxiliary equation with its damping ``Gamma_1`` shifted
+    by a constant ``alpha`` (dictionary key ``pml_alpha``), the frequency shift of
+    complex frequency shifted (CFS) PMLs. The auxiliary field then decays below
+    about ``alpha`` also where an entry of ``Gamma_1`` vanishes, at the price of a
+    small reflection at those low frequencies.
+    """
+
+    STANDARD = "standard"
+    FREQUENCY_SHIFTED = "frequency_shifted"
 
 
 class SourceType(StrEnum):

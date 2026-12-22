@@ -1,10 +1,30 @@
 """Constructs Firedrake solver for the acosutic wave with a PML."""
 
-from firedrake import (Cofunction, DirichletBC, div, dot, ds as fire_ds, dx as fire_dx,
-                       Function, grad, inner, lhs, LinearVariationalProblem,
-                       LinearVariationalSolver, rhs, split, TestFunctions, TrialFunctions)
+from math import pi
+from typing import TYPE_CHECKING
+
+from firedrake import (
+    Cofunction,
+    DirichletBC,
+    dot,
+    Function,
+    grad,
+    inner,
+    LinearVariationalProblem,
+    LinearVariationalSolver,
+    split,
+    TestFunctions,
+    TrialFunctions,
+)
+import firedrake as fire
 from ..domains.space import create_function_space
-from ..utils.typing import BoundaryConditionsType
+from ..meshing.mesh_tags import DOMAIN_CELL_TAG, has_pml_cell_tags, PML_CELL_TAG
+from ..utils.typing import AbsorbingBCsType, BoundaryConditionsType, PMLType
+
+if TYPE_CHECKING:
+    from ufl.core.expr import Expr
+
+    from .acoustic_wave import AcousticWave
 
 
 # Work from Keith Roberts, Eduardo Moscatelli,
@@ -13,6 +33,103 @@ from ..utils.typing import BoundaryConditionsType
 #   "Efficient PML for the wave equation". Grote and Sim (2010)
 #   "A Modified PML Acoustic Wave Equation". Kim (2019)
 # TODO: Add citations
+
+
+def uses_split_quadrature(wave: "AcousticWave") -> bool:
+    """Return whether the PML cells integrate the stiffness with the mass rule.
+
+    Parameters
+    ----------
+    wave : `acoustic_wave.AcousticWave`
+        An instance of the :class:`~spyro.solvers.acoustic_wave.AcousticWave`.
+
+    Returns
+    -------
+    bool
+        `True` for a 3D PML problem, other than the reference model, whose
+        stiffness rule differs from its mass rule (KMV tetrahedra).
+
+    Notes
+    -----
+    On KMV tetrahedra of degree 3, integrating the stiffness with its own rule and
+    the PML terms with the mass rule in the same cells gives a mode that grows by
+    about ``exp(40 t)``, whatever the time step. With the mass rule for every term
+    of the PML cells there is no such mode. The physical domain keeps the stiffness
+    rule.
+    """
+    return (
+        wave.dimension == 3
+        and wave.abc_active
+        and wave.abc_type == AbsorbingBCsType.PML
+        and not wave.abc_get_ref_model
+        and wave.stiffness_quadrature_rule != wave.quadrature_rule
+    )
+
+
+def stiffness_form(wave: "AcousticWave", integrand: "Expr") -> fire.Form:
+    """Integrate the stiffness integrand with the rules of the PML solver.
+
+    Parameters
+    ----------
+    wave : `acoustic_wave.AcousticWave`
+        An instance of the :class:`~spyro.solvers.acoustic_wave.AcousticWave`.
+    integrand : `ufl.core.expr.Expr`
+        Stiffness integrand, such as ``dot(grad(u), grad(v))``.
+
+    Returns
+    -------
+    `ufl.Form`
+        The integrand on ``wave.stiffness_quadrature_rule``, or, if
+        :func:`uses_split_quadrature`, on that rule in the cells tagged
+        ``DOMAIN_CELL_TAG`` and on ``wave.quadrature_rule`` in the cells tagged
+        ``PML_CELL_TAG``.
+
+    Raises
+    ------
+    ValueError
+        If :func:`uses_split_quadrature` and the cell tags of ``wave.mesh`` do not
+        mark the PML and the physical domain.
+    """
+    k_rule = wave.stiffness_quadrature_rule
+    dx_k = fire.dx(**k_rule) if k_rule else fire.dx
+    if not uses_split_quadrature(wave):
+        return integrand * dx_k
+    _check_pml_cell_tags(wave)
+    quad_rule = wave.quadrature_rule
+    dx = fire.dx(**quad_rule) if quad_rule else fire.dx
+    return integrand * dx_k(DOMAIN_CELL_TAG) + integrand * dx(PML_CELL_TAG)
+
+
+def _check_pml_cell_tags(wave: "AcousticWave") -> None:
+    """Check that the mesh cells are tagged as PML or physical domain.
+
+    Parameters
+    ----------
+    wave : `acoustic_wave.AcousticWave`
+        An instance of the :class:`~spyro.solvers.acoustic_wave.AcousticWave`.
+
+    Raises
+    ------
+    ValueError
+        If the tags do not mark the PML and the physical domain; see
+        :func:`~spyro.meshing.mesh_tags.has_pml_cell_tags`.
+
+    Notes
+    -----
+    On a mesh without any cell tags ``dx(tag)`` integrates to zero, so the split
+    stiffness would vanish silently.
+    """
+    parameters = wave.mesh_parameters
+    if not has_pml_cell_tags(
+        wave.mesh, parameters.length_z, parameters.length_x, parameters.length_y
+    ):
+        raise ValueError(
+            f"A 3D PML with KMV elements needs a mesh whose cells are tagged "
+            f"{PML_CELL_TAG} (PML) and {DOMAIN_CELL_TAG} (physical domain). For your "
+            "own mesh, call spyro.meshing.tag_pml_cells(mesh, length_z, length_x, "
+            "length_y) before defining functions on it, and use the mesh it returns."
+        )
+
 
 def forms_pml(wave, W, X_n, X_nm1):
     """Build the variational form for the wave equation with a PML.
@@ -35,8 +152,27 @@ def forms_pml(wave, W, X_n, X_nm1):
     fix_bnd : `Firedrake.DirichletBC`
         Dirichlet boundary conditions applied to the PML boundaries
 
+    Raises
+    ------
+    ValueError
+        If the formulation is ``PMLType.FREQUENCY_SHIFTED``, ``wave.abc_pml_alpha`` is
+        `None` and the source frequency is not set.
+    ValueError
+        If :func:`uses_split_quadrature` and the mesh cells are not tagged as PML or
+        physical domain; see :func:`stiffness_form`.
+
     Notes
     -----
+    ``wave.abc_pml_type`` selects the formulation (dictionary key ``pml_type``; see
+    :class:`~spyro.utils.typing.PMLType`). With ``PMLType.FREQUENCY_SHIFTED`` the
+    damping ``Gamma_1`` of the auxiliary equation is shifted by ``alpha * I``, with
+    ``alpha`` from ``wave.abc_pml_alpha`` or, if that is `None`, ``pi`` times the
+    source frequency.
+
+    If :func:`uses_split_quadrature`, the PML cells integrate the stiffness and the
+    coupling term ``inner(pp, grad(v))`` with the mass rule; see
+    :func:`stiffness_form`.
+
     In the UFL forms, however, reference ``X_n``/``X_nm1`` directly via ``fire.split``.
     The pyadjoint tape tracks ``X_n.assign(X_np1)`` between time steps; the subfunction
     Functions are separately-tracked tape variables that are never explicitly written to
@@ -52,7 +188,7 @@ def forms_pml(wave, W, X_n, X_nm1):
     c = wave.c
     c_sqr_inv = 1. / (c * c)
     quad_rule = wave.quadrature_rule
-    dx = fire_dx(**quad_rule) if quad_rule else fire_dx
+    dx = fire.dx(**quad_rule) if quad_rule else fire.dx
 
     # Trial and test functions, and state variables
     if wave.dimension == 2:
@@ -70,7 +206,10 @@ def forms_pml(wave, W, X_n, X_nm1):
     # Acoustic form
     m1 = c_sqr_inv * ((u - 2. * u_n + u_nm1) / dt**2) * v
     a = dot(grad(u_n), grad(v))
-    FF = (m1 + a) * dx
+    # The stiffness rule of the solver without PML and of AcousticWave.modal_weak_forms
+    k_rule = wave.stiffness_quadrature_rule
+    dx_k = fire.dx(**k_rule) if k_rule else fire.dx
+    FF = m1 * dx + stiffness_form(wave, a)
 
     # Point source, on the pressure only; see Sources.source_term.
     if wave.point_source_in_form:
@@ -83,8 +222,9 @@ def forms_pml(wave, W, X_n, X_nm1):
 
     if not wave.abc_get_ref_model:
 
-        # Common PML forms (Backward difference for first time derivative)
-        pml3 = -div(pp_n) * v
+        # Common PML forms (Backward difference for first time derivative).
+        # Coupling of the auxiliary field to the pressure, integrated by parts.
+        pml3 = inner(pp_n, grad(v))
         # -------------------------------------------------------
         mm1 = dot((pp - pp_n) / dt, qq)  # 1st order in error
 
@@ -99,6 +239,16 @@ def forms_pml(wave, W, X_n, X_nm1):
 
         # PML forms (Backward difference for first time derivative)
         mm2 = inner(dot(Gamma_1, pp_n), qq)
+        if wave.abc_pml_type == PMLType.FREQUENCY_SHIFTED:
+            alpha = wave.abc_pml_alpha
+            if alpha is None:
+                if wave.frequency is None:
+                    raise ValueError(
+                        "pml_type 'frequency_shifted' needs 'pml_alpha' or a source "
+                        "frequency."
+                    )
+                alpha = pi * wave.frequency
+            mm2 += alpha * inner(pp_n, qq)
         dd1 = inner(dot(Gamma_2, grad(u_n)), qq)
         # -------------------------------------------------------
         if wave.dimension == 2:
@@ -112,20 +262,20 @@ def forms_pml(wave, W, X_n, X_nm1):
             FF += c_sqr_inv * pml4 * dx
             # -------------------------------------------------------
             dd2 = -inner(dot(Gamma_3, grad(psi_n)), qq)
-            FF += c * c * dd2 * dx
+            FF += dd2 * dx
             # -------------------------------------------------------
             mmm1 = ((psi - psi_n) / dt) * phi
             uuu1 = -u_n * phi
             FF += (mmm1 + uuu1) * dx
 
-        # Adding common PML forms to the variational form
-        FF += c_sqr_inv * (pml1 + pml2 + pml3) * dx
+        dx_pml3 = dx if uses_split_quadrature(wave) else dx_k
+        FF += c_sqr_inv * (pml1 + pml2) * dx + pml3 * dx_pml3
         # -------------------------------------------------------
-        FF += (mm1 + mm2 + c * c * dd1) * dx
+        FF += (mm1 + mm2 + dd1) * dx
 
         # Apply NRBCs (Higdon or Sommerfeld) at PML boundaries
         if bc_bndr in [BoundaryConditionsType.HIGDON, BoundaryConditionsType.SOMMERFELD]:
-            ds = fire_ds(bc_surf, **quad_rule) if quad_rule else fire_ds(bc_surf)
+            ds = fire.ds(bc_surf, **quad_rule) if quad_rule else fire.ds(bc_surf)
             f_abc = c * ((u_n - u_nm1) / dt) * v
             le = wave.layer_ops.cosHig * f_abc * ds
             FF += le
@@ -190,14 +340,16 @@ def construct_solver_or_matrix_with_pml(wave):
 
     # Build variational forms
     FF, fix_bnd = forms_pml(wave, W, X_n, X_nm1)
-    wave.lhs = lhs(FF)
-    wave.rhs = rhs(FF)
+    wave.lhs = fire.lhs(FF)
+    wave.rhs = fire.rhs(FF)
     wave.source_function = Cofunction(W.dual())
     wave.B = Cofunction(W.dual())
 
     # Build solver
-    lin_var = LinearVariationalProblem(wave.lhs, wave.rhs + wave.source_function,
-                                       X_np1, bcs=fix_bnd, constant_jacobian=True)
+    lin_var = LinearVariationalProblem(
+        wave.lhs, wave.rhs + wave.source_function,
+        X_np1, bcs=fix_bnd, constant_jacobian=True,
+    )
     solver_parameters = dict(wave.solver_parameters)
     solver_parameters["mat_type"] = "matfree"
     wave.solver = LinearVariationalSolver(lin_var, solver_parameters=solver_parameters)

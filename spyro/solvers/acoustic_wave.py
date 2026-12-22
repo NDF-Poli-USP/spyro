@@ -10,6 +10,7 @@ from .acoustic_solver_construction_no_pml import (
 )
 from .acoustic_solver_construction_with_pml import (
     construct_solver_or_matrix_with_pml,
+    stiffness_form,
 )
 from .backward_time_integration import (
     backward_wave_propagator,
@@ -306,7 +307,7 @@ class AcousticWave(Wave):
     @override
     def get_forward_solution_receivers(self):
         if self.abc_type == AbsorbingBCsType.PML:
-            data_with_halos = self.X_n.dat.data_ro_with_halos[0][:]
+            data_with_halos = self.X_n.subfunctions[0].dat.data_ro_with_halos[:]
         else:
             data_with_halos = self.u_n.dat.data_ro_with_halos[:]
         return self.receivers.interpolate(data_with_halos)
@@ -368,9 +369,16 @@ class AcousticWave(Wave):
         Returns
         -------
         a : firedrake.Form
-            Stiffness form ``grad(u) . grad(v)``.
+            Stiffness form ``grad(u) . grad(v)``, integrated as in the PML solver; see
+            :func:`~spyro.solvers.acoustic_solver_construction_with_pml.stiffness_form`.
         m : firedrake.Form
             Mass form ``u * v / c**2``.
+
+        Raises
+        ------
+        ValueError
+            If the PML cells integrate the stiffness with the mass rule and the mesh
+            cells are not tagged as PML or physical domain.
         """
         V = self.function_space
         u = fire.TrialFunction(V)
@@ -378,7 +386,7 @@ class AcousticWave(Wave):
         c = self.initial_velocity_model if self.c is None else self.c
         quad_rule = self.quadrature_rule
 
-        a = fire.inner(fire.grad(u), fire.grad(v))*fire.dx(**quad_rule)
+        a = stiffness_form(self, fire.inner(fire.grad(u), fire.grad(v)))
         m = (1/(c*c))*u*v*fire.dx(**quad_rule)
         return a, m
 

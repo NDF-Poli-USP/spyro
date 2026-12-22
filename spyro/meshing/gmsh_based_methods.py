@@ -1,12 +1,18 @@
+from typing import TYPE_CHECKING
+
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 from spyro.mpi.spyro_mpi import SpyroEnsemble
+from .mesh_tags import DOMAIN_CELL_TAG, PML_CELL_TAG
 from .meshing_utils import check_gmsh, vp_to_sizing
 
 try:
     import gmsh
 except ImportError:
     gmsh = None
+
+if TYPE_CHECKING:
+    from .meshing_parameters import MeshingParameters
 
 
 @SpyroEnsemble.run_in_one_core
@@ -219,4 +225,145 @@ def build_big_rect_with_inner_element_group(mesh_parameters):
         print(f"Physical group Outer tag: {pg_outer}")
         print(f"Physical group Inner tag: {pg_inner}")
 
+    gmsh.finalize()
+
+
+@SpyroEnsemble.run_in_one_core_and_broadcast
+@check_gmsh
+def build_3d_box_with_pml_groups(mesh_parameters: "MeshingParameters") -> None:
+    """Build a 3D tetrahedral box mesh whose cells do not cross the PML interface.
+
+    Parameters
+    ----------
+    mesh_parameters : MeshingParameters
+        Meshing parameters. Used: ``length_z``, ``length_x``, ``length_y``,
+        ``abc_pad_length``, ``output_filename``, and either ``grid_velocity_data``
+        with ``source_frequency`` and ``cells_per_wavelength``, or ``edge_length``,
+        or ``minimum_velocity`` with ``source_frequency`` and
+        ``cells_per_wavelength``.
+
+    Returns
+    -------
+    None
+        Writes the mesh to ``mesh_parameters.output_filename``.
+
+    Notes
+    -----
+    The domain is ``[-(length_z + pad), 0] x [-pad, length_x + pad] x
+    [-pad, length_y + pad]`` (coordinates ``z, x, y``), with no pad above
+    ``z = 0``. It is built from the blocks that the planes ``z = -length_z``,
+    ``x = 0``, ``x = length_x``, ``y = 0`` and ``y = length_y`` cut it into, and
+    the blocks are fragmented, so every one of these planes is made of cell faces:
+    no cell crosses the PML interface or the kinks of the damping profiles.
+
+    Physical groups:
+
+    - volumes: ``DOMAIN_CELL_TAG`` (2) for the physical domain and
+      ``PML_CELL_TAG`` (3) for the absorbing layer (PML);
+    - boundary surfaces: 1 top (``z = 0``), 2 bottom, 3 right (``x`` max), 4 left
+      (``x`` min), 5 front (``y`` min) and 6 back (``y`` max), for ``ds``.
+
+    With ``grid_velocity_data`` (``vp_values`` of shape ``(nz, nx, ny)`` on the
+    physical domain, index 0 at ``z = -length_z``), the target edge length is
+    ``vp / (source_frequency * cells_per_wavelength)``, edge-extended into the pad.
+    """
+    length_z = mesh_parameters.length_z
+    length_x = mesh_parameters.length_x
+    length_y = mesh_parameters.length_y
+    pad = mesh_parameters.abc_pad_length or 0.0
+
+    z_cuts = [-(length_z + pad), -length_z, 0.0] if pad > 0 else [-length_z, 0.0]
+    x_cuts = [-pad, 0.0, length_x, length_x + pad] if pad > 0 else [0.0, length_x]
+    y_cuts = [-pad, 0.0, length_y, length_y + pad] if pad > 0 else [0.0, length_y]
+
+    grid_velocity_data = mesh_parameters.grid_velocity_data
+    if grid_velocity_data is None:
+        edge_length = mesh_parameters.edge_length
+        if edge_length is None:
+            edge_length = mesh_parameters.minimum_velocity / (
+                mesh_parameters.source_frequency * mesh_parameters.cells_per_wavelength
+            )
+
+        def size_at(z: float, x: float, y: float) -> float:
+            return float(edge_length)
+
+    else:
+        vp = np.asarray(grid_velocity_data["vp_values"], dtype=float)
+        if vp.ndim != 3:
+            raise ValueError(f"3D meshes need 3D vp_values, got {vp.ndim} dimensions.")
+        nz, nx, ny = vp.shape
+        interpolator = RegularGridInterpolator(
+            (
+                np.linspace(-length_z, 0.0, nz),
+                np.linspace(0.0, length_x, nx),
+                np.linspace(0.0, length_y, ny),
+            ),
+            vp_to_sizing(
+                vp,
+                mesh_parameters.cells_per_wavelength,
+                mesh_parameters.source_frequency,
+            ),
+        )
+
+        def size_at(z: float, x: float, y: float) -> float:
+            point = [
+                min(max(z, -length_z), 0.0),
+                min(max(x, 0.0), length_x),
+                min(max(y, 0.0), length_y),
+            ]
+            return float(interpolator([point])[0])
+
+    gmsh.initialize()
+    gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.model.add("Box_with_PML_groups")
+    for option in (
+        "Mesh.MeshSizeFromPoints",
+        "Mesh.MeshSizeFromCurvature",
+        "Mesh.MeshSizeExtendFromBoundary",
+    ):
+        gmsh.option.setNumber(option, 0)
+
+    # gmsh coordinates (x, y, z) are spyro's (z, x, y)
+    blocks = []
+    for z0, z1 in zip(z_cuts[:-1], z_cuts[1:]):
+        for x0, x1 in zip(x_cuts[:-1], x_cuts[1:]):
+            for y0, y1 in zip(y_cuts[:-1], y_cuts[1:]):
+                tag = gmsh.model.occ.addBox(z0, x0, y0, z1 - z0, x1 - x0, y1 - y0)
+                blocks.append((3, tag))
+    if len(blocks) > 1:
+        gmsh.model.occ.fragment(blocks, [])
+    gmsh.model.occ.synchronize()
+
+    pml_volumes, domain_volumes = [], []
+    for _, tag in gmsh.model.getEntities(3):
+        cz, cx, cy = gmsh.model.occ.getCenterOfMass(3, tag)
+        inside = -length_z < cz < 0.0 and 0.0 < cx < length_x and 0.0 < cy < length_y
+        (domain_volumes if inside else pml_volumes).append(tag)
+    if pml_volumes:
+        gmsh.model.addPhysicalGroup(3, pml_volumes, PML_CELL_TAG, name="PML")
+    gmsh.model.addPhysicalGroup(3, domain_volumes, DOMAIN_CELL_TAG, name="Domain")
+
+    faces = {
+        1: (0, 0.0, "Top"),
+        2: (0, z_cuts[0], "Bottom"),
+        3: (1, x_cuts[-1], "Right"),
+        4: (1, x_cuts[0], "Left"),
+        5: (2, y_cuts[0], "Front"),
+        6: (2, y_cuts[-1], "Back"),
+    }
+    eps = 1e-6 * max(length_z, length_x, length_y)
+    lower = [z_cuts[0] - eps, x_cuts[0] - eps, y_cuts[0] - eps]
+    upper = [z_cuts[-1] + eps, x_cuts[-1] + eps, y_cuts[-1] + eps]
+    for boundary_id, (axis, value, name) in faces.items():
+        box_min, box_max = list(lower), list(upper)
+        box_min[axis], box_max[axis] = value - eps, value + eps
+        surfaces = gmsh.model.getEntitiesInBoundingBox(*box_min, *box_max, dim=2)
+        gmsh.model.addPhysicalGroup(
+            2, [tag for _, tag in surfaces], boundary_id, name=name
+        )
+
+    gmsh.model.mesh.setSizeCallback(lambda dim, tag, z, x, y, lc: size_at(z, x, y))
+    gmsh.option.setNumber("Mesh.OptimizeNetgen", 1)
+    gmsh.model.mesh.generate(3)
+    gmsh.write(mesh_parameters.output_filename)
     gmsh.finalize()

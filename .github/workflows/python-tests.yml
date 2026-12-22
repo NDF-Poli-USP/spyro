@@ -49,7 +49,7 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
-        && pip3 install gmsh \
+        && pip3 install "gmsh<5" \
         && pip3 install pydantic
 
     - name: Clear all firedrake-related caches
@@ -113,7 +113,7 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
-        && pip3 install gmsh \
+        && pip3 install "gmsh<5" \
         && pip3 install pydantic
 
     - name: Clear all firedrake-related caches
@@ -156,6 +156,7 @@ jobs:
           mpiexec -n 2 python3 -m coverage run --parallel-mode --source=spyro -m pytest tests/parallel/test_modal_matrices_parallel.py
           mpiexec -n 2 python3 -m coverage run --parallel-mode --source=spyro -m pytest tests/parallel/test_extreme_coordinates_parallel.py
           mpiexec -n 2 python3 -m coverage run --parallel-mode --source=spyro -m pytest tests/parallel/test_seismicmesh_homogeneous_parallel.py
+          mpiexec -n 2 python3 -m coverage run --parallel-mode --source=spyro -m pytest tests/parallel/test_mesh_tags_parallel.py
 
     - name: Running parallel tests for inversion
       run: |
@@ -214,7 +215,7 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
-        && pip3 install gmsh \
+        && pip3 install "gmsh<5" \
         && pip3 install pydantic
 
     - name: Clear all firedrake-related caches
