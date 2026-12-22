@@ -1,6 +1,7 @@
 """Constructs Firedrake solver for the acosutic wave with a PML."""
 
-from math import pi
+from math import isclose, pi
+from typing import TYPE_CHECKING
 
 from firedrake import (
     Cofunction,
@@ -16,8 +17,15 @@ from firedrake import (
     TrialFunctions,
 )
 import firedrake as fire
+from pyadjoint import stop_annotating
 from ..domains.space import create_function_space
-from ..utils.typing import BoundaryConditionsType, PMLType
+from ..meshing.mesh_tags import DOMAIN_CELL_TAG, PML_CELL_TAG
+from ..utils.typing import AbsorbingBCsType, BoundaryConditionsType, PMLType
+
+if TYPE_CHECKING:
+    from ufl.core.expr import Expr
+
+    from .acoustic_wave import AcousticWave
 
 
 # Work from Keith Roberts, Eduardo Moscatelli,
@@ -26,6 +34,107 @@ from ..utils.typing import BoundaryConditionsType, PMLType
 #   "Efficient PML for the wave equation". Grote and Sim (2010)
 #   "A Modified PML Acoustic Wave Equation". Kim (2019)
 # TODO: Add citations
+
+
+def uses_split_quadrature(wave: "AcousticWave") -> bool:
+    """Return whether the PML cells integrate the stiffness with the mass rule.
+
+    Parameters
+    ----------
+    wave : `acoustic_wave.AcousticWave`
+        An instance of the :class:`~spyro.solvers.acoustic_wave.AcousticWave`.
+
+    Returns
+    -------
+    bool
+        `True` for a 3D PML problem, other than the reference model, whose
+        stiffness rule differs from its mass rule (KMV tetrahedra).
+
+    Notes
+    -----
+    On KMV tetrahedra of degree 3, integrating the stiffness with its own rule and
+    the PML terms with the mass rule in the same cells gives a mode that grows by
+    about ``exp(40 t)``, whatever the time step. With the mass rule for every term
+    of the PML cells there is no such mode. The physical domain keeps the stiffness
+    rule.
+    """
+    return (
+        wave.dimension == 3
+        and wave.abc_active
+        and wave.abc_type == AbsorbingBCsType.PML
+        and not wave.abc_get_ref_model
+        and wave.stiffness_quadrature_rule != wave.quadrature_rule
+    )
+
+
+def stiffness_form(wave: "AcousticWave", integrand: "Expr") -> fire.Form:
+    """Integrate the stiffness integrand with the rules of the PML solver.
+
+    Parameters
+    ----------
+    wave : `acoustic_wave.AcousticWave`
+        An instance of the :class:`~spyro.solvers.acoustic_wave.AcousticWave`.
+    integrand : `ufl.core.expr.Expr`
+        Stiffness integrand, such as ``dot(grad(u), grad(v))``.
+
+    Returns
+    -------
+    `ufl.Form`
+        The integrand on ``wave.stiffness_quadrature_rule``, or, if
+        :func:`uses_split_quadrature`, on that rule in the cells tagged
+        ``DOMAIN_CELL_TAG`` and on ``wave.quadrature_rule`` in the cells tagged
+        ``PML_CELL_TAG``.
+
+    Raises
+    ------
+    ValueError
+        If :func:`uses_split_quadrature` and the cells of ``wave.mesh`` are not all
+        tagged ``PML_CELL_TAG`` or ``DOMAIN_CELL_TAG``.
+    """
+    k_rule = wave.stiffness_quadrature_rule
+    dx_k = fire.dx(**k_rule) if k_rule else fire.dx
+    if not uses_split_quadrature(wave):
+        return integrand * dx_k
+    _check_pml_cell_tags(wave.mesh)
+    quad_rule = wave.quadrature_rule
+    dx = fire.dx(**quad_rule) if quad_rule else fire.dx
+    return integrand * dx_k(DOMAIN_CELL_TAG) + integrand * dx(PML_CELL_TAG)
+
+
+def _check_pml_cell_tags(mesh: fire.MeshGeometry) -> None:
+    """Check that every cell of the mesh is tagged as PML or physical domain.
+
+    Parameters
+    ----------
+    mesh : `firedrake.MeshGeometry`
+        Mesh of the physical domain and its absorbing layer.
+
+    Raises
+    ------
+    ValueError
+        If no cell is tagged ``PML_CELL_TAG`` or some cell is tagged neither
+        ``PML_CELL_TAG`` nor ``DOMAIN_CELL_TAG``.
+
+    Notes
+    -----
+    ``dx(tag)`` integrates to zero on a mesh without that tag, so on an untagged
+    mesh the split stiffness would vanish silently. The volumes are not recorded on
+    the adjoint tape.
+    """
+    one = fire.Constant(1.0)
+    with stop_annotating():
+        volume = fire.assemble(one * fire.dx(domain=mesh))
+        pml_volume = fire.assemble(one * fire.dx(PML_CELL_TAG, domain=mesh))
+        tagged_volume = fire.assemble(
+            one * fire.dx((PML_CELL_TAG, DOMAIN_CELL_TAG), domain=mesh)
+        )
+    if pml_volume <= 0.0 or not isclose(tagged_volume, volume, rel_tol=1e-10):
+        raise ValueError(
+            f"A 3D PML with KMV elements needs a mesh whose cells are tagged "
+            f"{PML_CELL_TAG} (PML) or {DOMAIN_CELL_TAG} (physical domain), such as "
+            "the meshes of mesh_type 'spyro_mesh'."
+        )
+
 
 def forms_pml(wave, W, X_n, X_nm1):
     """Build the variational form for the wave equation with a PML.
@@ -53,6 +162,9 @@ def forms_pml(wave, W, X_n, X_nm1):
     ValueError
         If the formulation is ``PMLType.FREQUENCY_SHIFTED``, ``wave.abc_pml_alpha`` is
         `None` and the source frequency is not set.
+    ValueError
+        If :func:`uses_split_quadrature` and the mesh cells are not tagged as PML or
+        physical domain; see :func:`stiffness_form`.
 
     Notes
     -----
@@ -61,6 +173,10 @@ def forms_pml(wave, W, X_n, X_nm1):
     damping ``Gamma_1`` of the auxiliary equation is shifted by ``alpha * I``, with
     ``alpha`` from ``wave.abc_pml_alpha`` or, if that is `None`, ``pi`` times the
     source frequency.
+
+    If :func:`uses_split_quadrature`, the PML cells integrate the stiffness and the
+    coupling term ``inner(pp, grad(v))`` with the mass rule; see
+    :func:`stiffness_form`.
 
     In the UFL forms, however, reference ``X_n``/``X_nm1`` directly via ``fire.split``.
     The pyadjoint tape tracks ``X_n.assign(X_np1)`` between time steps; the subfunction
@@ -98,7 +214,7 @@ def forms_pml(wave, W, X_n, X_nm1):
     # The stiffness rule of the solver without PML and of AcousticWave.modal_weak_forms
     k_rule = wave.stiffness_quadrature_rule
     dx_k = fire.dx(**k_rule) if k_rule else fire.dx
-    FF = m1 * dx + a * dx_k
+    FF = m1 * dx + stiffness_form(wave, a)
 
     # Point source, on the pressure only; see Sources.source_term.
     if wave.point_source_in_form:
@@ -157,7 +273,8 @@ def forms_pml(wave, W, X_n, X_nm1):
             uuu1 = -u_n * phi
             FF += (mmm1 + uuu1) * dx
 
-        FF += c_sqr_inv * (pml1 + pml2) * dx + pml3 * dx_k
+        dx_pml3 = dx if uses_split_quadrature(wave) else dx_k
+        FF += c_sqr_inv * (pml1 + pml2) * dx + pml3 * dx_pml3
         # -------------------------------------------------------
         FF += (mm1 + mm2 + dd1) * dx
 

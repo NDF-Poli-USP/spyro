@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 from spyro.mpi.spyro_mpi import SpyroEnsemble
+from .mesh_tags import DOMAIN_CELL_TAG, PML_CELL_TAG
 from .meshing_utils import check_gmsh, vp_to_sizing
 
 try:
@@ -257,8 +258,8 @@ def build_3d_box_with_pml_groups(mesh_parameters: "MeshingParameters") -> None:
 
     Physical groups:
 
-    - volumes: 1 for the absorbing layer (PML), 2 for the physical domain, for
-      ``dx(1)`` and ``dx(2)``;
+    - volumes: ``PML_CELL_TAG`` (1) for the absorbing layer (PML) and
+      ``DOMAIN_CELL_TAG`` (2) for the physical domain;
     - boundary surfaces: 1 top (``z = 0``), 2 bottom, 3 right (``x`` max), 4 left
       (``x`` min), 5 front (``y`` min) and 6 back (``y`` max), for ``ds``.
 
@@ -339,8 +340,8 @@ def build_3d_box_with_pml_groups(mesh_parameters: "MeshingParameters") -> None:
         inside = -length_z < cz < 0.0 and 0.0 < cx < length_x and 0.0 < cy < length_y
         (domain_volumes if inside else pml_volumes).append(tag)
     if pml_volumes:
-        gmsh.model.addPhysicalGroup(3, pml_volumes, 1, name="PML")
-    gmsh.model.addPhysicalGroup(3, domain_volumes, 2, name="Domain")
+        gmsh.model.addPhysicalGroup(3, pml_volumes, PML_CELL_TAG, name="PML")
+    gmsh.model.addPhysicalGroup(3, domain_volumes, DOMAIN_CELL_TAG, name="Domain")
 
     faces = {
         1: (0, 0.0, "Top"),
