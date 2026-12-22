@@ -11,6 +11,7 @@ from ..io.material_properties_io import VelocityModelFileIO
 from ..io.time_io import Read_time_axis
 from .. import io
 from .. import meshing
+from ..meshing.mesh_tags import tag_automatic_mesh
 
 
 class Model_parameters(Read_boundary_layer, VelocityModelFileIO, Read_time_axis):
@@ -104,6 +105,11 @@ class Model_parameters(Read_boundary_layer, VelocityModelFileIO, Read_time_axis)
         Exponent for the polynomial damping profile of the PML layer. Default is 2.
     abc_pml_R: float
         Theoretical reflection coefficient of the PML layer. Default is 1e-6.
+    abc_pml_type : `typing.PMLType`
+        Formulation of the PML: 'standard' (default) or 'frequency_shifted'.
+    abc_pml_alpha : `float` or `None`
+        Frequency shift (1/s) of the auxiliary damping for 'frequency_shifted'.
+        Default is `None`, which means ``pi`` times the source frequency.
     abc_reference_freq : `typing.LayerSizeRefFrequency`, optional
         Reference frequency for sizing the absorbing layer.
         Options: 'LayerSizeRefFrequency.SOURCE' or 'LayerSizeRefFrequency.BOUNDARY'.
@@ -503,7 +509,9 @@ class Model_parameters(Read_boundary_layer, VelocityModelFileIO, Read_time_axis)
             self.user_mesh = self.mesh_parameters.user_mesh
             return self.user_mesh
         elif self.mesh_parameters.mesh_file is not None:
-            return io.read_mesh(self.mesh_parameters)
+            return tag_automatic_mesh(
+                io.read_mesh(self.mesh_parameters), self.mesh_parameters
+            )
         elif self.user_mesh is not None:
             return self.user_mesh
         elif self.mesh_parameters.automatic_mesh:

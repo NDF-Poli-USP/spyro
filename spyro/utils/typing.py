@@ -215,6 +215,26 @@ class AbsorbingBCsType(StrEnum):
     PML = "PML"
 
 
+class PMLType(StrEnum):
+    """Formulation of the acoustic Perfectly Matched Layer (PML).
+
+    Both discretise the PML of Grote and Sim (2010) with the auxiliary vector field
+    divided by ``c**2``, coupled to the pressure by ``inner(pp, grad(v))``. This
+    coupling balances the stiffness term inside the layer, as in the continuous
+    equations.
+
+    STANDARD: The auxiliary equation of Grote and Sim. Default.
+    FREQUENCY_SHIFTED: The auxiliary equation with its damping ``Gamma_1`` shifted
+    by a constant ``alpha`` (dictionary key ``pml_alpha``), the frequency shift of
+    complex frequency shifted (CFS) PMLs. The auxiliary field then decays below
+    about ``alpha`` also where an entry of ``Gamma_1`` vanishes, at the price of a
+    small reflection at those low frequencies.
+    """
+
+    STANDARD = "standard"
+    FREQUENCY_SHIFTED = "frequency_shifted"
+
+
 class SourceType(StrEnum):
     """Supported source types for analytical equations.
 
