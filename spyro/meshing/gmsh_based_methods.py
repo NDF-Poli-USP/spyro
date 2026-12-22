@@ -258,8 +258,8 @@ def build_3d_box_with_pml_groups(mesh_parameters: "MeshingParameters") -> None:
 
     Physical groups:
 
-    - volumes: ``PML_CELL_TAG`` (1) for the absorbing layer (PML) and
-      ``DOMAIN_CELL_TAG`` (2) for the physical domain;
+    - volumes: ``DOMAIN_CELL_TAG`` (2) for the physical domain and
+      ``PML_CELL_TAG`` (3) for the absorbing layer (PML);
     - boundary surfaces: 1 top (``z = 0``), 2 bottom, 3 right (``x`` max), 4 left
       (``x`` min), 5 front (``y`` min) and 6 back (``y`` max), for ``ds``.
 

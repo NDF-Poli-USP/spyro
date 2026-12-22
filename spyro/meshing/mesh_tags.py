@@ -19,10 +19,10 @@ from ufl import tetrahedron
 if TYPE_CHECKING:
     from .meshing_parameters import MeshingParameters
 
-# Cells of the absorbing layer (PML).
-PML_CELL_TAG = 1
-# Cells of the physical domain.
+# Cell tags of spyro meshes: 1 is water, where the gradient is not integrated, 2 the
+# physical domain without water, where it is, and 3 the pad (absorbing layer).
 DOMAIN_CELL_TAG = 2
+PML_CELL_TAG = 3
 
 
 def tag_pml_cells(

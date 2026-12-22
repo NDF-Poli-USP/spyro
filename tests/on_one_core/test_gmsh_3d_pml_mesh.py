@@ -104,7 +104,7 @@ def test_no_cell_crosses_the_pml_interface(tmp_path) -> None:
 
 
 def test_region_and_boundary_tags(tmp_path) -> None:
-    """``dx(1)`` is the PML, ``dx(2)`` the domain, ``ds(1..6)`` the box faces.
+    """``dx(3)`` is the PML, ``dx(2)`` the domain, ``ds(1..6)`` the box faces.
 
     Parameters
     ----------
@@ -117,7 +117,7 @@ def test_region_and_boundary_tags(tmp_path) -> None:
     domain = LENGTH_Z * LENGTH_X * LENGTH_Y
     assert np.isclose(measure(fire.dx(2, domain=mesh)), domain)
     assert np.isclose(
-        measure(fire.dx(1, domain=mesh)), total_z * total_x * total_y - domain
+        measure(fire.dx(3, domain=mesh)), total_z * total_x * total_y - domain
     )
 
     areas = {
