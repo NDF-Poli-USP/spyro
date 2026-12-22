@@ -19,7 +19,7 @@ FREQUENCY = 5.0
 
 
 def layered_pml_wave(
-    variant: str, final_time: float, dt: float = 0.00066
+    variant: str, final_time: float, dt: float = 0.00066, pad: float = PAD
 ) -> spyro.AcousticWave:
     """Create the wave of a layered cube with a PML, before its mesh is set.
 
@@ -32,6 +32,8 @@ def layered_pml_wave(
     dt : float, optional
         Time step in seconds. Default is 0.66 ms, stable for the meshes of
         :func:`spyro_mesh_cube` with up to 3 cells per wavelength.
+    pad : float, optional
+        Width of the absorbing layer in km. Default is ``PAD``.
 
     Returns
     -------
@@ -75,7 +77,7 @@ def layered_pml_wave(
             "exponent": 2,
             "cmax": 4.5,
             "R": 1e-6,
-            "pad_length": PAD,
+            "pad_length": pad,
         },
         "visualization": {
             "forward_output": False,
@@ -139,18 +141,27 @@ def set_layered_velocity(wave: spyro.AcousticWave) -> None:
     )
 
 
-def test_untagged_mesh_raises() -> None:
-    """A 3D KMV PML on a mesh without PML and domain tags raises a ValueError.
+def test_untagged_user_mesh_raises() -> None:
+    """A 3D KMV PML on a user mesh without PML and domain tags raises a ValueError.
 
     On such a mesh ``dx(tag)`` is zero, so the stiffness of the split quadrature
-    would silently vanish.
+    would silently vanish. The mesh of ``tag_pml_cells`` is accepted.
     """
+    depth, width = LENGTH + PAD, LENGTH + 2 * PAD
+    mesh = fire.BoxMesh(4, 5, 5, depth, width, width)
+    mesh.coordinates.dat.data[:] -= np.array([depth, PAD, PAD])
     wave = layered_pml_wave("lumped", final_time=0.01)
-    wave.set_mesh(input_mesh_parameters={"edge_length": 0.25})
+    wave.set_mesh(user_mesh=mesh)
     set_layered_velocity(wave)
 
-    with pytest.raises(ValueError, match="tagged"):
+    with pytest.raises(ValueError, match="tag_pml_cells"):
         wave.forward_solve()
+
+    tagged = spyro.meshing.tag_pml_cells(mesh, LENGTH, LENGTH, LENGTH)
+    wave = layered_pml_wave("lumped", final_time=0.01)
+    wave.set_mesh(user_mesh=tagged)
+    set_layered_velocity(wave)
+    wave.forward_solve()
 
 
 def test_cg_tetrahedra_do_not_split() -> None:
@@ -178,6 +189,24 @@ def test_kmv3_pml_decays(tmp_path) -> None:
     """
     wave = layered_pml_wave("lumped", final_time=1.2)
     wave.set_mesh(user_mesh=spyro_mesh_cube(tmp_path, cells_per_wavelength=2.0))
+    set_layered_velocity(wave)
+    assert uses_split_quadrature(wave)
+
+    wave.forward_solve()
+
+    assert fire.norm(wave.get_function()) < 3e-2
+
+
+def test_kmv3_pml_decays_on_a_mesh_tagged_by_spyro() -> None:
+    """The 3D KMV3 PML decays on a ``firedrake_mesh`` whose cells cross the PML.
+
+    With the stiffness rule in the PML cells, this run exceeds the norm check of the
+    time loop before 1.5 s; with the mass rule, the field decays to about 1.3e-2. The
+    layer is more than two cells thick: on layers of about one cell the PML grows
+    slowly with any quadrature.
+    """
+    wave = layered_pml_wave("lumped", final_time=1.5, dt=0.0008, pad=0.4)
+    wave.set_mesh(input_mesh_parameters={"edge_length": 0.17})
     set_layered_velocity(wave)
     assert uses_split_quadrature(wave)
 

@@ -13,6 +13,7 @@ from .seismic_mesh_based_wrappers import create_seismicmesh_2D_mesh_homogeneous
 from .seismic_mesh_based_wrappers import create_seismicmesh_3D_mesh
 from .gmsh_based_methods import build_big_rect_with_inner_element_group
 from .gmsh_based_methods import build_3d_box_with_pml_groups
+from .mesh_tags import tag_automatic_mesh
 
 try:
     import gmsh
@@ -169,14 +170,18 @@ class AutomaticMesh:
             return None
         SpyroEnsemble.print(f"Creating {self.mesh_type} type mesh.")
         if self.mesh_type == "firedrake_mesh":
-            return self.create_firedrake_mesh()
+            return tag_automatic_mesh(
+                self.create_firedrake_mesh(), self.mesh_parameters
+            )
         elif self.mesh_type == "SeismicMesh":
             if SeismicMesh is None:
                 raise ImportError(
                     "SeismicMesh is not available. Please "
                     + "install it to use this function."
                 )
-            return self.create_seismicmesh_mesh()
+            return tag_automatic_mesh(
+                self.create_seismicmesh_mesh(), self.mesh_parameters
+            )
         elif self.mesh_type == "spyro_mesh":
             self.create_spyro_mesh()
             if self.comm is not None:

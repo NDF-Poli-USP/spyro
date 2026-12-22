@@ -11,6 +11,7 @@ from ..io.material_properties_io import VelocityModelFileIO
 from ..io.time_io import Read_time_axis
 from .. import io
 from .. import meshing
+from ..meshing.mesh_tags import tag_automatic_mesh
 
 
 class Model_parameters(Read_boundary_layer, VelocityModelFileIO, Read_time_axis):
@@ -508,7 +509,9 @@ class Model_parameters(Read_boundary_layer, VelocityModelFileIO, Read_time_axis)
             self.user_mesh = self.mesh_parameters.user_mesh
             return self.user_mesh
         elif self.mesh_parameters.mesh_file is not None:
-            return io.read_mesh(self.mesh_parameters)
+            return tag_automatic_mesh(
+                io.read_mesh(self.mesh_parameters), self.mesh_parameters
+            )
         elif self.user_mesh is not None:
             return self.user_mesh
         elif self.mesh_parameters.automatic_mesh:

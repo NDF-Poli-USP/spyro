@@ -1,6 +1,6 @@
 """Constructs Firedrake solver for the acosutic wave with a PML."""
 
-from math import isclose, pi
+from math import pi
 from typing import TYPE_CHECKING
 
 from firedrake import (
@@ -17,9 +17,8 @@ from firedrake import (
     TrialFunctions,
 )
 import firedrake as fire
-from pyadjoint import stop_annotating
 from ..domains.space import create_function_space
-from ..meshing.mesh_tags import DOMAIN_CELL_TAG, PML_CELL_TAG
+from ..meshing.mesh_tags import DOMAIN_CELL_TAG, has_pml_cell_tags, PML_CELL_TAG
 from ..utils.typing import AbsorbingBCsType, BoundaryConditionsType, PMLType
 
 if TYPE_CHECKING:
@@ -88,51 +87,47 @@ def stiffness_form(wave: "AcousticWave", integrand: "Expr") -> fire.Form:
     Raises
     ------
     ValueError
-        If :func:`uses_split_quadrature` and the cells of ``wave.mesh`` are not all
-        tagged ``PML_CELL_TAG`` or ``DOMAIN_CELL_TAG``.
+        If :func:`uses_split_quadrature` and the cell tags of ``wave.mesh`` do not
+        mark the PML and the physical domain.
     """
     k_rule = wave.stiffness_quadrature_rule
     dx_k = fire.dx(**k_rule) if k_rule else fire.dx
     if not uses_split_quadrature(wave):
         return integrand * dx_k
-    _check_pml_cell_tags(wave.mesh)
+    _check_pml_cell_tags(wave)
     quad_rule = wave.quadrature_rule
     dx = fire.dx(**quad_rule) if quad_rule else fire.dx
     return integrand * dx_k(DOMAIN_CELL_TAG) + integrand * dx(PML_CELL_TAG)
 
 
-def _check_pml_cell_tags(mesh: fire.MeshGeometry) -> None:
-    """Check that every cell of the mesh is tagged as PML or physical domain.
+def _check_pml_cell_tags(wave: "AcousticWave") -> None:
+    """Check that the mesh cells are tagged as PML or physical domain.
 
     Parameters
     ----------
-    mesh : `firedrake.MeshGeometry`
-        Mesh of the physical domain and its absorbing layer.
+    wave : `acoustic_wave.AcousticWave`
+        An instance of the :class:`~spyro.solvers.acoustic_wave.AcousticWave`.
 
     Raises
     ------
     ValueError
-        If no cell is tagged ``PML_CELL_TAG`` or some cell is tagged neither
-        ``PML_CELL_TAG`` nor ``DOMAIN_CELL_TAG``.
+        If the tags do not mark the PML and the physical domain; see
+        :func:`~spyro.meshing.mesh_tags.has_pml_cell_tags`.
 
     Notes
     -----
-    ``dx(tag)`` integrates to zero on a mesh without that tag, so on an untagged
-    mesh the split stiffness would vanish silently. The volumes are not recorded on
-    the adjoint tape.
+    On a mesh without any cell tags ``dx(tag)`` integrates to zero, so the split
+    stiffness would vanish silently.
     """
-    one = fire.Constant(1.0)
-    with stop_annotating():
-        volume = fire.assemble(one * fire.dx(domain=mesh))
-        pml_volume = fire.assemble(one * fire.dx(PML_CELL_TAG, domain=mesh))
-        tagged_volume = fire.assemble(
-            one * fire.dx((PML_CELL_TAG, DOMAIN_CELL_TAG), domain=mesh)
-        )
-    if pml_volume <= 0.0 or not isclose(tagged_volume, volume, rel_tol=1e-10):
+    parameters = wave.mesh_parameters
+    if not has_pml_cell_tags(
+        wave.mesh, parameters.length_z, parameters.length_x, parameters.length_y
+    ):
         raise ValueError(
             f"A 3D PML with KMV elements needs a mesh whose cells are tagged "
-            f"{PML_CELL_TAG} (PML) or {DOMAIN_CELL_TAG} (physical domain), such as "
-            "the meshes of mesh_type 'spyro_mesh'."
+            f"{PML_CELL_TAG} (PML) and {DOMAIN_CELL_TAG} (physical domain). For your "
+            "own mesh, call spyro.meshing.tag_pml_cells(mesh, length_z, length_x, "
+            "length_y) before defining functions on it, and use the mesh it returns."
         )
 
 
