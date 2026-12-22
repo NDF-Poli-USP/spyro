@@ -19,7 +19,7 @@ from ...utils.typing import CpwSearchDirection, TimeStepCalculationType
 
 #: Fraction of the maximum stable time step used by every forward solve
 #: whose time step is not fixed.
-MAXIMUM_DT_FRACTION = 0.8
+MAXIMUM_DT_FRACTION = 0.5
 
 #: Key of the receiver data in a reference solution file. The other keys are
 #: the problem's reference metadata.
