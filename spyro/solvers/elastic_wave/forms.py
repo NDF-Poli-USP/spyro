@@ -16,6 +16,7 @@ def build_elastic_form(
     quad_rule,
     abc_kwargs=None,
     point_source: bool = True,
+    stiffness_quad_rule: dict | None = None,
 ):
     """Build the weak form of the isotropic elastic wave equation for one
     time step.
@@ -43,6 +44,8 @@ def build_elastic_form(
         Whether the form holds the vertex-only-mesh point source, when the
         wave puts it in its forms. The solid of the coupled fluid-solid wave
         does not: its source is in the fluid.
+    stiffness_quad_rule : dict, optional
+        Quadrature rule of the stiffness term. Default is ``quad_rule``.
 
     Returns
     -------
@@ -58,9 +61,10 @@ def build_elastic_form(
     F_m = (rho / (dt**2)) * dot(u_trial - 2 * u_n + u_nm1, v_test) * dx(**quad_rule)
 
     eps = lambda v: 0.5 * (grad(v) + grad(v).T)
-    F_k = lmbda * div(u_n) * div(v_test) * dx(**quad_rule) + 2 * mu * inner(
+    qr_k = quad_rule if stiffness_quad_rule is None else stiffness_quad_rule
+    F_k = lmbda * div(u_n) * div(v_test) * dx(**qr_k) + 2 * mu * inner(
         eps(u_n), eps(v_test)
-    ) * dx(**quad_rule)
+    ) * dx(**qr_k)
 
     F_s = 0
 

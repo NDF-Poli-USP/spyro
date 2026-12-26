@@ -18,7 +18,7 @@ from ..utils.typing import (
 )
 from ..utils.physical_parameters import PhysicalParameters
 from ..domains.space import create_function_space
-from ..domains.quadrature import quadrature_rules
+from ..domains.quadrature import lumped_surface_quadrature_rule, quadrature_rules
 from ..receivers.Receivers import Receivers
 from ..io.segy_io import read_segy_velocity_model
 from ..version_control import boundary_facet_markers, offloading
@@ -372,6 +372,16 @@ class AcousticElasticWave(Wave):
             self.surface_quadrature_rule_solid,
         ):
             qr["domain"] = self.submesh_solid
+
+        # Boundary rules of the non-reflecting boundary terms in the unknown
+        self.lumped_surface_quadrature_rule_fluid = lumped_surface_quadrature_rule(
+            self.fluid_function_space
+        )
+        self.lumped_surface_quadrature_rule_fluid["domain"] = self.submesh_fluid
+        self.lumped_surface_quadrature_rule_solid = lumped_surface_quadrature_rule(
+            self.solid_function_space
+        )
+        self.lumped_surface_quadrature_rule_solid["domain"] = self.submesh_solid
 
     def _setup_solid_receivers(self):
         solid_locs = self.input_dictionary["acquisition"].get(

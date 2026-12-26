@@ -3,7 +3,7 @@ import firedrake as fire
 from firedrake import *
 from spyro.solvers.acoustic_solver_construction_no_pml import build_acoustic_form
 from spyro.solvers.elastic_wave.forms import build_elastic_form
-from spyro.solvers.elastic_wave.local_abc import local_abc_form
+from spyro.solvers.elastic_wave.local_abc import local_abc_form, nrbc_dt_scheme
 from spyro.version_control import boundary_facet_markers
 
 import numpy as np
@@ -78,7 +78,16 @@ def voigt_vector(g: ufl.core.expr.Expr, dim: int) -> ufl.core.expr.Expr:
     )
 
 
-def build_anisotropic_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule, abc_kwargs=None):
+def build_anisotropic_elastic_form(
+    wave,
+    u_trial,
+    v_test,
+    u_n,
+    u_nm1,
+    quad_rule,
+    abc_kwargs=None,
+    stiffness_quad_rule: dict | None = None,
+):
     """Build the weak form of the anisotropic elastic wave equation using
     the precomputed stiffness tensor Elastic_C in Voigt notation.
 
@@ -101,6 +110,8 @@ def build_anisotropic_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule,
         Quadrature rule for volume integration.
     abc_kwargs : dict, optional
         Extra keyword arguments forwarded to local_abc_form.
+    stiffness_quad_rule : dict, optional
+        Quadrature rule of the stiffness term. Default is ``quad_rule``.
 
     Returns
     -------
@@ -110,6 +121,7 @@ def build_anisotropic_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule,
     rho = wave.rho
     Elastic_C = wave.Elastic_C
     dim = wave.dimension
+    qr_k = quad_rule if stiffness_quad_rule is None else stiffness_quad_rule
 
     # Inertial term
     F_m = (rho / (dt**2)) * dot(u_trial - 2 * u_n + u_nm1, v_test) * dx(**quad_rule)
@@ -129,7 +141,7 @@ def build_anisotropic_elastic_form(wave, u_trial, v_test, u_n, u_nm1, quad_rule,
             y * voigt_vector(zeta, dim) for y, zeta in zip(wave.y_list, wave.zeta_list)
         )
         sigma -= dot(M, e_mem)
-    F_k = dot(e_v, sigma) * dx(**quad_rule)
+    F_k = dot(e_v, sigma) * dx(**qr_k)
 
     # Source term
     F_s = 0
@@ -160,7 +172,12 @@ def construct_acoustic_elastic(Wave_obj):
     abc_kwargs_solid = {
         "c_p": fire.sqrt((Wave_obj.lmbda + 2.0 * Wave_obj.mu) / Wave_obj.rho),
         "c_s": fire.sqrt(Wave_obj.mu / Wave_obj.rho),
-        "qr_s": Wave_obj.surface_quadrature_rule_solid,
+        # A central NRBC is in the unknown, so it needs the lumped rule
+        "qr_s": (
+            Wave_obj.lumped_surface_quadrature_rule_solid
+            if nrbc_dt_scheme(Wave_obj) == "central"
+            else Wave_obj.surface_quadrature_rule_solid
+        ),
         "boundary_ids": {"bottom": 2, "top": None, "left": 3, "right": 4},
     }
 
@@ -170,6 +187,7 @@ def construct_acoustic_elastic(Wave_obj):
             Wave_obj, u_trial, v_s, u_n, u_nm1,
             Wave_obj.quadrature_rule_solid,
             abc_kwargs=abc_kwargs_solid,
+            stiffness_quad_rule=Wave_obj.stiffness_quadrature_rule_solid,
         )
     else:
         F_elastic = build_elastic_form(
@@ -177,6 +195,7 @@ def construct_acoustic_elastic(Wave_obj):
             Wave_obj.quadrature_rule_solid,
             abc_kwargs=abc_kwargs_solid,
             point_source=False,
+            stiffness_quad_rule=Wave_obj.stiffness_quadrature_rule_solid,
         )
 
     F_interface_elastic = +p_n * dot(v_s, n_s) * ds_int(iface)
@@ -217,6 +236,8 @@ def construct_acoustic_elastic(Wave_obj):
         p_n,
         p_nm1,
         Wave_obj.quadrature_rule_fluid,
+        stiffness_quad_rule=Wave_obj.stiffness_quadrature_rule_fluid,
+        lumped_surface_quad_rule=Wave_obj.lumped_surface_quadrature_rule_fluid,
     )
 
     u_tt = (Wave_obj.X_np1.sub(1) - 2.0 * u_n + u_nm1) / dt**2

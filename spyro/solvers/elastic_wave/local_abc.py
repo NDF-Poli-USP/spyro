@@ -2,6 +2,23 @@ from firedrake import (Constant, ds, TestFunction, TrialFunction)
 from spyro.utils.typing import WaveType
 
 
+def nrbc_dt_scheme(wave) -> str:
+    """Return the time scheme of the non-reflecting boundary condition.
+
+    Parameters
+    ----------
+    wave : spyro.solvers.wave.Wave
+        Wave whose input dictionary holds the absorbing boundary conditions.
+
+    Returns
+    -------
+    str
+        ``dt_scheme`` of the ``nrbc`` options, ``"central"`` by default.
+    """
+    abc_dict = wave.input_dictionary.get("absorving_boundary_conditions") or {}
+    return abc_dict.get("nrbc", {}).get("dt_scheme", "central")
+
+
 def local_abc_form(
     wave,
     v=None,
@@ -64,7 +81,7 @@ def local_abc_form(
         abc_active = abc_dict.get("status", False)
         if abc_active:
             abc_type = abc_dict.get("nrbc", {}).get("type", "Stacey")
-            dt_scheme = abc_dict.get("nrbc", {}).get("dt_scheme", "central")
+            dt_scheme = nrbc_dt_scheme(wave)
         else:
             return 0
 

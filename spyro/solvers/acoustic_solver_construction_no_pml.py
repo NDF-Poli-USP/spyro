@@ -51,7 +51,14 @@ def velocity_fluid(wave):
 
 
 def build_acoustic_form(
-    wave, u_trial, v_test, u_n, u_nm1, quad_rule
+    wave,
+    u_trial,
+    v_test,
+    u_n,
+    u_nm1,
+    quad_rule,
+    stiffness_quad_rule: dict | None = None,
+    lumped_surface_quad_rule: dict | None = None,
 ):
     """Build the weak form of the acoustic wave equation for one time step.
 
@@ -69,6 +76,12 @@ def build_acoustic_form(
         Pressure field at the previous time step.
     quad_rule : dict
         Quadrature rule for the volume integrals other than the stiffness term.
+    stiffness_quad_rule : dict, optional
+        Quadrature rule of the stiffness term. Default is
+        ``wave.stiffness_quadrature_rule``.
+    lumped_surface_quad_rule : dict, optional
+        Boundary quadrature rule of the non-reflecting boundary term, which is
+        in the unknown. Default is ``wave.lumped_surface_quadrature_rule``.
 
     Returns
     -------
@@ -98,7 +111,9 @@ def build_acoustic_form(
         * v_test
         * dx(**quad_rule)
     )
-    a = dot(grad(u_n), grad(v_test)) * dx(**wave.stiffness_quadrature_rule)
+    if stiffness_quad_rule is None:
+        stiffness_quad_rule = wave.stiffness_quadrature_rule
+    a = dot(grad(u_n), grad(v_test)) * dx(**stiffness_quad_rule)
 
     le = 0.0
     q = wave.source_expression
@@ -133,7 +148,9 @@ def build_acoustic_form(
             # difference about halves. The lumped boundary rule keeps the operator
             # diagonal, as the boundary term is in the unknown u_trial.
             f_abc = (1 / c) * dot((u_trial - u_nm1) / (2 * dt), v_test)
-            qr_s = wave.lumped_surface_quadrature_rule
+            qr_s = lumped_surface_quad_rule
+            if qr_s is None:
+                qr_s = wave.lumped_surface_quadrature_rule
             if wave.absorb_top:
                 le += f_abc * ds(1, **qr_s)
             if wave.absorb_bottom:
