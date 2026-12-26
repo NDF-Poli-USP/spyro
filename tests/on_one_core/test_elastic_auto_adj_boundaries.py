@@ -229,21 +229,12 @@ CASES = [
         },
         id="stacey-backward_2nd",
     ),
-    # The central derivative puts the boundary term on the left-hand side,
-    # integrated with the default facet quadrature, so the operator is no
-    # longer diagonal. spyro's default solve (one Jacobi sweep) then
-    # computes diag(A)^-1 b while the tape differentiates A u = b, and the
-    # Taylor test converges at first order (~1.0) although the tape is right,
-    # as the exact-solve case below shows.
+    # The central derivative puts the boundary term on the left-hand side.
+    # It is integrated with the lumped boundary rule, so the operator stays
+    # diagonal and spyro's default solve (one Jacobi sweep) is exact.
     pytest.param(
         {"material": LAME_MATERIAL, "absorbing": local_abc("Stacey", "central")},
         id="stacey-central",
-        marks=pytest.mark.xfail(
-            strict=True,
-            raises=AssertionError,
-            reason="the central scheme's boundary term makes the operator "
-            "non-diagonal, which spyro's Jacobi solve does not invert",
-        ),
     ),
     pytest.param(
         {

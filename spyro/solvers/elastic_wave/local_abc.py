@@ -31,7 +31,9 @@ def local_abc_form(
     c_s : ufl.core.expr.Expr, optional
         S-wave velocity. Default is ``wave.c_s``.
     qr_s : dict, optional
-        Surface quadrature rule. Default is ``wave.surface_quadrature_rule``.
+        Surface quadrature rule. Default is ``wave.lumped_surface_quadrature_rule``
+        for the ``"central"`` scheme and ``wave.surface_quadrature_rule``
+        otherwise.
     boundary_ids : dict, optional
         Boundary marker of each side (``"bottom"``, ``"top"``, ``"left"``,
         ``"right"`` and, in 3D, ``"front"``, ``"back"``); a side set to None
@@ -62,7 +64,7 @@ def local_abc_form(
         abc_active = abc_dict.get("status", False)
         if abc_active:
             abc_type = abc_dict.get("nrbc", {}).get("type", "Stacey")
-            dt_scheme = abc_dict.get("nrbc", {}).get("dt_scheme", "backward")
+            dt_scheme = abc_dict.get("nrbc", {}).get("dt_scheme", "central")
         else:
             return 0
 
@@ -85,7 +87,12 @@ def local_abc_form(
     c_p = wave.c if c_p is None else c_p
     c_s = wave.c_s if c_s is None else c_s
 
-    qr_s = wave.surface_quadrature_rule if qr_s is None else qr_s
+    if qr_s is None and dt_scheme == "central":
+        # The boundary terms are in the unknown, so the lumped rule keeps the
+        # operator diagonal
+        qr_s = wave.lumped_surface_quadrature_rule
+    elif qr_s is None:
+        qr_s = wave.surface_quadrature_rule
 
     if boundary_ids is None:
         boundary_ids = {"bottom": 1, "top": 2, "left": 3, "right": 4}
