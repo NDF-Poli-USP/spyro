@@ -19,6 +19,8 @@
   ],
   // MPI runs (e.g. mpiexec -n 6 pytest) need more than Docker's default 64 MB.
   "runArgs": ["--shm-size=2g"],
+  // Keep the container (and long runs inside it) alive when VS Code closes.
+  "shutdownAction": "none",
   "customizations": {
     "vscode": {
       "settings": {

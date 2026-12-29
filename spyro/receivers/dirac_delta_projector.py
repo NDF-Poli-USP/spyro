@@ -1,5 +1,7 @@
 """Delta projector class to inject or evaluate point data."""
 
+import functools
+
 from firedrake import *  # noqa: F403
 from FIAT.reference_element import (
     UFCTriangle,
@@ -13,8 +15,6 @@ from FIAT.kong_mulder_veldhuizen import KongMulderVeldhuizen as KMV
 from FIAT.lagrange import Lagrange as CG
 from FIAT.discontinuous_lagrange import DiscontinuousLagrange as DG
 from .changing_coordinates import (
-    change_to_reference_triangle,
-    change_to_reference_tetrahedron,
     change_to_reference_quad,
     change_to_reference_hexa,
 )
@@ -232,13 +232,48 @@ class Delta_projector:
 
         return cell_tabulations
 
+    @functools.cached_property
+    def _simplex_vertex_reference_points(self) -> np.ndarray:
+        """Reference points of the vertex nodes of the simplex element.
+
+        Returns
+        -------
+        numpy.ndarray
+            Shape ``(dimension + 1, dimension)``: the reference coordinates of
+            the first ``dimension + 1`` nodes of :meth:`choose_element`, which
+            are the cell vertices. Their order follows the FIAT in use, which
+            does not always list the vertices as the UFC reference simplex does.
+        """
+        nodes = self.choose_element().dual_basis()[: self.dimension + 1]
+        return np.array([next(iter(n.get_point_dict())) for n in nodes])
+
+    def _change_to_reference_simplex(self, p: tuple, cell_vertices: list) -> np.ndarray:
+        """Map a point into the reference simplex of the element nodes.
+
+        Parameters
+        ----------
+        p : tuple
+            Point in the physical cell.
+        cell_vertices : list
+            Physical coordinates of the first ``dimension + 1`` cell nodes.
+
+        Returns
+        -------
+        numpy.ndarray
+            Point in the reference simplex, through the affine map that takes
+            each vertex node to its reference point
+            (:attr:`_simplex_vertex_reference_points`).
+        """
+        ref = self._simplex_vertex_reference_points
+        phys = np.asarray(cell_vertices, dtype=float)
+        # x = x0 + A (r - r0), with A (R_k - R_0) = X_k - X_0 for each vertex k
+        jac = np.linalg.solve((ref[1:] - ref[0]), (phys[1:] - phys[0])).T
+        return ref[0] + np.linalg.solve(jac, np.asarray(p, dtype=float) - phys[0])
+
     def __reference_element(self, ident):
-        if self.dimension == 2 and self.quadrilateral is False:
-            n_v = 3
-            change_to_reference = change_to_reference_triangle
-        elif self.dimension == 3 and self.quadrilateral is False:
-            n_v = 4
-            change_to_reference = change_to_reference_tetrahedron
+        if self.quadrilateral is False:
+            n_v = self.dimension + 1
+            change_to_reference = self._change_to_reference_simplex
         elif self.dimension == 2 and self.quadrilateral is True:
             n_v = 4
             change_to_reference = change_to_reference_quad
