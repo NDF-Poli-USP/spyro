@@ -178,7 +178,15 @@ def construct_acoustic_elastic(Wave_obj):
             if nrbc_dt_scheme(Wave_obj) == "central"
             else Wave_obj.surface_quadrature_rule_solid
         ),
-        "boundary_ids": {"bottom": 2, "top": None, "left": 3, "right": 4},
+        # front/back are the y faces, used in 3D only
+        "boundary_ids": {
+            "bottom": 2,
+            "top": None,
+            "left": 3,
+            "right": 4,
+            "front": 5,
+            "back": 6,
+        },
     }
 
     # Use anisotropic form when Elastic_C is available, isotropic otherwise

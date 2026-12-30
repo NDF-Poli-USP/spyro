@@ -418,7 +418,9 @@ class Delta_projector:
         num_recv = self.number_of_points
 
         cell_node_map = self.space.cell_node_list
-        if self.quadrilateral is True:
+        # Hexahedra of an extruded mesh need the layer-expanded map; those of
+        # an unstructured hexahedral mesh (e.g. from gmsh) have it already
+        if self.quadrilateral is True and self.mesh.extruded:
             cell_node_map = get_hexa_real_cell_node_map(self.space, self.mesh)
         num_cells, nodes_per_cell = cell_node_map.shape
         node_locations = self.__func_node_locations()
