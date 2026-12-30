@@ -231,6 +231,7 @@ def _stiffness_2d_from_3d_material(theta: float) -> tuple[np.ndarray, np.ndarray
     return values[0], values[1]
 
 
+@pytest.mark.newer_firedrake
 def test_tti_theta_zero_matches_vti():
     """A zero tilt angle must reproduce the VTI stiffness tensor."""
     C_vti, vti_type = _stiffness(None)
@@ -241,6 +242,7 @@ def test_tti_theta_zero_matches_vti():
     assert np.allclose(C_tti, C_vti)
 
 
+@pytest.mark.newer_firedrake
 def test_tti_theta_ninety_swaps_vertical_and_horizontal():
     """A 90 degree tilt must exchange the vertical and horizontal moduli."""
     C_vti, _ = _stiffness(None)

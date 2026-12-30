@@ -11,6 +11,9 @@ import pytest
 from spyro.solvers.acoustic_elastic_wave import AcousticElasticWave
 from spyro.utils.typing import ElasticMaterialParameter, FluidMaterialParameter
 
+# The coupled fields on their submeshes need Firedrake 2026.10
+pytestmark = pytest.mark.newer_firedrake
+
 DENSITY_FLUID = 1.2
 VELOCITY_FLUID = 1.5
 DENSITY_SOLID = 2.5

@@ -209,6 +209,7 @@ def test_vertex_only_forward_matches_point_evaluation() -> None:
     )
 
 
+@pytest.mark.newer_firedrake
 def test_gradient_solve_gives_a_field_per_control() -> None:
     """The coupled automated adjoint differentiates every material parameter.
 
