@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 from packaging.version import Version
 import firedrake  # noqa: F401
+import ufl
 
 
 def is_firedrake_new(print_version=False, comm=None):
@@ -76,13 +77,13 @@ def boundary_facet_markers(mesh: firedrake.MeshGeometry) -> np.ndarray:
     return np.asarray(mesh.exterior_facets.unique_markers)
 
 
-def topological_dimension(mesh: firedrake.MeshGeometry) -> int:
-    """Return the topological dimension of a mesh.
+def topological_dimension(mesh: firedrake.MeshGeometry | ufl.Cell) -> int:
+    """Return the topological dimension of a mesh or of a UFL cell.
 
     Parameters
     ----------
-    mesh : firedrake.MeshGeometry
-        The mesh to inspect.
+    mesh : firedrake.MeshGeometry or ufl.Cell
+        The mesh, or the cell of a mesh, to inspect.
 
     Returns
     -------
@@ -92,7 +93,7 @@ def topological_dimension(mesh: firedrake.MeshGeometry) -> int:
     Notes
     -----
     ``topological_dimension`` is an attribute from Firedrake ``2026.10`` on
-    and a method in earlier versions.
+    and a method in earlier versions, on meshes and on UFL cells alike.
     """
     dim = mesh.topological_dimension
     return dim() if callable(dim) else dim

@@ -25,7 +25,7 @@ jobs:
     # Runs on all pushes and pull requests for quick feedback
 
     container:
-      image: firedrakeproject/firedrake:2025.4.1
+      image: firedrakeproject/firedrake:2026.4.0
       options: --user root  # Ensures it can install packages if needed
 
     steps:
@@ -49,6 +49,7 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
+        && pip3 install gmsh \
         && pip3 install pydantic
 
     - name: Clear all firedrake-related caches
@@ -88,7 +89,7 @@ jobs:
     # Only runs on non-draft PRs after fast tests pass - saves resources
 
     container:
-      image: firedrakeproject/firedrake:2025.4.1
+      image: firedrakeproject/firedrake:2026.4.0
       options: --user root  # Ensures it can install packages if needed
 
     steps:
@@ -112,6 +113,7 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
+        && pip3 install gmsh \
         && pip3 install pydantic
 
     - name: Clear all firedrake-related caches
@@ -179,7 +181,7 @@ jobs:
     # Only runs on non-draft PRs after slow tests pass - saves resources
 
     container:
-      image: firedrakeproject/firedrake:2026.4.0
+      image: firedrakeproject/firedrake:2026.10.0
       options: --user root  # Ensures it can install packages if needed
 
     steps:
@@ -203,6 +205,7 @@ jobs:
         && pip3 install -U memory_profiler \
         && pip3 install pytest pytest-cov \
         && pip3 install pytest-sugar \
+        && pip3 install gmsh \
         && pip3 install gmsh \
         && pip3 install pydantic
 

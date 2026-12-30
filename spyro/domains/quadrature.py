@@ -14,6 +14,8 @@ from firedrake import (
     interval,
 )
 
+from ..version_control import topological_dimension
+
 
 def quadrature_rules(V):
     """Select quadrature rules for supported element families.
@@ -62,7 +64,7 @@ def quadrature_rules(V):
     elif family == {"Kong-Mulder-Veldhuizen"}:
         qr_x = {"scheme": "KMV", "degree": degree}
         qr_s = {}
-        dimension = cell_geometry.topological_dimension
+        dimension = topological_dimension(cell_geometry)
         if degree in KMV_STIFFNESS_ORBITS.get(dimension, {}):
             qr_k = {"scheme": kmv_stiffness_rule(dimension, degree)}
         else:
@@ -374,7 +376,7 @@ def lumped_surface_quadrature_rule(V) -> dict:
     """
     qr_x, _, qr_s = quadrature_rules(V)
     if qr_x.get("scheme") == "KMV":
-        dimension = V.mesh().ufl_cell().topological_dimension
+        dimension = topological_dimension(V.mesh())
         return {"scheme": kmv_facet_rule(dimension, qr_x["degree"])}
     return qr_s
 
